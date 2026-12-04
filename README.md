@@ -40,6 +40,7 @@
 | 操作 | 效果 |
 |---|---|
 | 鼠标移到模拟器画面上 | 实时显示 X / Y |
+| 鼠标离开画面 8 秒内 | 保留上次读数并标注「(已离开)」，仍可点悬浮窗复制 |
 | 左键单击悬浮窗 | 复制 `x,y` 到剪贴板（变绿提示「已复制」） |
 | 按住拖动 | 移动悬浮窗，位置自动保存 |
 | 右键 | 复制坐标 / 鼠标穿透 / 回到右上角 / 退出 |
@@ -82,19 +83,23 @@ y_guest = (mouse_y - y0) / scale + dy
 
 ```json
 {
-  "x": 1600,            // 悬浮窗位置，自动保存
+  "x": 1600,               // 悬浮窗位置，自动保存
   "y": 100,
   "click_through": false,
-  "dx": 0,              // X 方向整体偏移（模拟器像素）
-  "dy": 0,              // Y 方向整体偏移
-  "scale": null,        // 强制指定缩放比，null = 自动判断
-  "border": 1,          // 画面左边界距窗口左边的像素
-  "guest_w": 1280,      // 自动识别分辨率失败时的兜底值
+  "dx": 0,                 // X 方向整体偏移（模拟器像素）
+  "dy": 0,                 // Y 方向整体偏移
+  "scale": null,           // 强制指定缩放比，null = 自动判断
+  "border": 1,             // 画面左边界距窗口左边的像素
+  "toolbar": 52,           // 顶部工具栏高度（含 1px 边框）
+  "auto_resolution": true, // 从 vms\config 读实例分辨率；false 时用下面两个值
+  "guest_w": 1280,
   "guest_h": 720
 }
 ```
 
-排查：设置环境变量 `LDCOORD_DEBUG=1` 再启动，会生成 `debug.log`，记录每次刷新时的鼠标位置、窗口矩形、缩放比和换算结果。
+排查：设置环境变量 `LDCOORD_DEBUG=1` 再启动，会生成 `debug.log`，记录每次刷新时的鼠标位置、窗口矩形、缩放比和换算结果（每次启动会清空）。
+
+标题行显示 `1280×720?`（带问号）表示没能在 `vms\config` 里匹配到这个实例，用的是兜底分辨率，读数可能不准——常见于实例被改名或配置文件读取失败。
 
 ## 已知限制
 
@@ -139,7 +144,17 @@ A zero-dependency Windows overlay that reports **in-emulator (guest) pixel coord
 2. Run `start.bat`
 3. Hover the mouse over the emulator's game area
 
-**Calibration** was derived empirically, not guessed: capture the window with `PrintWindow(PW_RENDERFULLCONTENT)`, capture the guest with `adb exec-out screencap`, then grid-search `(scale, dx, dy)` over 500 random sample points to minimise mean colour difference. Result for LDPlayer 9: 1:1 rendering, frame origin at `window.left + 1px`, frame bottom flush with the window bottom, right edge cropped by 2px.
+**Calibration** was derived empirically, not guessed: capture the window with `PrintWindow(PW_RENDERFULLCONTENT)`, capture the guest with `adb exec-out screencap`, then grid-search `(scale, x0, y0)` over sampled pixels to minimise mean colour difference.
+
+The result is that LDPlayer's layout does not depend on the guest resolution at all: `window_width == guest_width` and `window_height == guest_height + 51`. The frame is letterboxed inside that area:
+
+```
+scale = min((W - 2) / gw, (H - 52) / gh)
+x0    = win_left + (W - gw * scale) / 2
+y0    = win_top + 52 + (H - 52 - gh * scale) / 2
+```
+
+Verified by pixel matching at 960×540, 1024×768 (4:3), 1280×720, 1600×900, 1920×1080 and 2560×1440 (mean colour difference 1.0–4.1, i.e. noise level), plus an end-to-end check at three resolutions × three points with 0 px error. Resized and fullscreen windows go through the same formula.
 
 Run with `LDCOORD_DEBUG=1` to write `debug.log` with per-tick geometry. Tune `dx` / `dy` in `config.json` if you see a constant offset.
 

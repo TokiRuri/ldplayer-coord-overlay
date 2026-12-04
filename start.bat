@@ -11,8 +11,9 @@ where pyw >nul 2>nul && (
   start "" pyw "%SCRIPT%"
   exit /b 0
 )
+rem 没有 pythonw 时退回 python（会留一个黑框，但能用）
 where python >nul 2>nul && (
-  start "" pythonw "%SCRIPT%"
+  start "" python "%SCRIPT%"
   exit /b 0
 )
 

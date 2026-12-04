@@ -114,6 +114,8 @@ gdi32.DeleteObject.argtypes = [wt.HGDIOBJ]
 gdi32.DeleteDC.argtypes = [wt.HDC]
 gdi32.SetBkMode.argtypes = [wt.HDC, ctypes.c_int]
 gdi32.SetTextColor.argtypes = [wt.HDC, wt.COLORREF]
+gdi32.GetTextExtentPoint32W.argtypes = [wt.HDC, wt.LPCWSTR, ctypes.c_int,
+                                        ctypes.POINTER(wt.SIZE)]
 gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                          wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD]
 gdi32.CreateRoundRectRgn.restype = wt.HANDLE
@@ -131,8 +133,25 @@ kernel32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalLock.argtypes = [wt.HGLOBAL]
 kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
+kernel32.GlobalFree.restype = wt.HGLOBAL
+kernel32.GlobalFree.argtypes = [wt.HGLOBAL]
 kernel32.CreateMutexW.restype = wt.HANDLE
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, wt.LPCWSTR]
+
+# 剪贴板：句柄必须按 HANDLE 传，否则 64 位下会被截成 32 位
+user32.OpenClipboard.restype = ctypes.c_bool
+user32.OpenClipboard.argtypes = [wt.HWND]
+user32.EmptyClipboard.restype = ctypes.c_bool
+user32.EmptyClipboard.argtypes = []
+user32.SetClipboardData.restype = wt.HANDLE
+user32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
+user32.CloseClipboard.restype = ctypes.c_bool
+user32.CloseClipboard.argtypes = []
+user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
+user32.DestroyWindow.argtypes = [wt.HWND]
+user32.SetCapture.argtypes = [wt.HWND]
+user32.ReleaseCapture.argtypes = []
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 
 # ---------------- 常量 ----------------
 CLS_NAME = "LDCoordOverlayWnd"
@@ -165,7 +184,10 @@ DEFAULT_CFG = {
     "click_through": False,
     "dx": 0,
     "dy": 0,
-    "top_bar": None,     # 顶部工具栏高度（物理像素），null = 自动推算
+    "toolbar": 52,           # 顶部工具栏高度（物理像素）
+    "border": 1,             # 画面左边界距窗口左边的像素
+    "scale": None,           # 强制缩放比，null = 自动
+    "auto_resolution": True, # 从 vms\config 自动识别分辨率
     "guest_w": 1280,
     "guest_h": 720,
 }
@@ -173,11 +195,19 @@ DEFAULT_CFG = {
 
 def load_cfg():
     cfg = dict(DEFAULT_CFG)
+    raw = {}
     try:
         with open(CFG_PATH, "r", encoding="utf-8") as f:
-            cfg.update(json.load(f))
+            raw = json.load(f)
+        cfg.update(raw)
     except Exception:
         pass
+    # 兼容旧键名：早期 config.example.json 写的是 top_bar，代码读的是 toolbar
+    if isinstance(raw, dict) and raw.get("top_bar") and "toolbar" not in raw:
+        try:
+            cfg["toolbar"] = float(raw["top_bar"])
+        except (TypeError, ValueError):
+            pass
     return cfg
 
 
@@ -255,15 +285,25 @@ def set_clipboard(text):
         if not h:
             return False
         p = kernel32.GlobalLock(h)
-        ctypes.memmove(p, data, len(data))
-        kernel32.GlobalUnlock(h)
-        user32.SetClipboardData(CF_UNICODETEXT, h)
+        if not p:
+            kernel32.GlobalFree(h)
+            return False
+        try:
+            ctypes.memmove(p, data, len(data))
+        finally:
+            kernel32.GlobalUnlock(h)
+        # 成功后所有权交给系统，不能再 GlobalFree
+        if not user32.SetClipboardData(CF_UNICODETEXT, h):
+            kernel32.GlobalFree(h)
+            return False
         return True
     finally:
         user32.CloseClipboard()
 
 
 class Overlay(object):
+    STALE_SEC = 8.0   # 鼠标离开模拟器后，读数保留多久（秒）
+
     def __init__(self):
         self.cfg = load_cfg()
         self.hwnd = None
@@ -273,6 +313,7 @@ class Overlay(object):
         self.payload = ("把鼠标移到模拟器窗口上", "--", "--", None)
         self.copy_flash = False
         self._res_cache = {}
+        self.last_live = None
 
         self.hinst = kernel32.GetModuleHandleW(None)
         self._proc = WNDPROC(self._wndproc)
@@ -312,17 +353,27 @@ class Overlay(object):
 
     # ---------- 换算 ----------
     def guest_size(self, root):
-        """优先读雷电自己的配置（按实例名匹配分辨率），失败则用 config.json 里的默认值"""
-        gw = int(self.cfg.get("guest_w") or 1280)
-        gh = int(self.cfg.get("guest_h") or 720)
+        """优先读雷电自己的配置（按实例名匹配分辨率），失败则用 config.json 里的兜底值。
+
+        返回 (宽, 高, 是否来自配置)；第三项为 False 时界面会打问号，提示读数可能不准。
+        """
+        try:
+            gw = int(self.cfg.get("guest_w") or 1280)
+            gh = int(self.cfg.get("guest_h") or 720)
+        except (TypeError, ValueError):
+            gw, gh = 1280, 720
+        if gw <= 0 or gh <= 0:
+            gw, gh = 1280, 720
         if not self.cfg.get("auto_resolution", True):
-            return gw, gh
+            return gw, gh, False
+
         title = wnd_title(root)
         cached = self._res_cache.get(title)
         # 缓存 2 秒即过期：改分辨率 / 重启实例后不用重启悬浮窗
         if cached and time.time() - cached[1] < 2.0:
             return cached[0]
-        res = (gw, gh)
+
+        res, exact = (gw, gh), False
         try:
             exe = exe_path_of(root)
             vms = os.path.join(os.path.dirname(exe), "vms", "config")
@@ -336,12 +387,16 @@ class Overlay(object):
                     continue
                 if d.get("statusSettings.playerName") == title and "advancedSettings.resolution" in d:
                     r = d["advancedSettings.resolution"]
-                    res = (int(r["width"]), int(r["height"]))
+                    w, hh = int(r["width"]), int(r["height"])
+                    if w > 0 and hh > 0:
+                        res, exact = (w, hh), True
                     break
         except Exception:
             pass
-        self._res_cache[title] = (res, time.time())
-        return res
+
+        out = (res[0], res[1], exact)
+        self._res_cache[title] = (out, time.time())
+        return out
 
     def compute(self):
         pt = wt.POINT()
@@ -351,18 +406,24 @@ class Overlay(object):
             return self.payload  # 鼠标在自己身上，保持上一次读数
 
         if not is_ld_window(root):
+            # 刚离开画面时保留上次读数一小段时间：否则鼠标从画面挪到悬浮窗的路上
+            # 一旦经过桌面，读数就被清空，左键复制就变成空操作了。
+            live = self.last_live
+            if live and time.time() - live[3] < self.STALE_SEC:
+                return (live[0] + "  (已离开)", str(live[1]), str(live[2]), (live[1], live[2]))
             return ("把鼠标移到模拟器窗口上", "--", "--", None)
 
         wr = wt.RECT()
         user32.GetWindowRect(root, ctypes.byref(wr))
         Ww, Wh = wr.right - wr.left, wr.bottom - wr.top
-        gw, gh = self.guest_size(root)
+        gw, gh, exact = self.guest_size(root)
 
-        # 雷电窗口版式（1280x771 / 1000x620 / 2200x1320 / 2400x620 四种尺寸像素比对实测）：
-        #   工具栏固定 52px，画面按【宽度】贴合窗口（左右各留 1px 边框），
-        #   垂直方向在工具栏以下的区域里居中；窗口过宽过矮时改为按高度贴合、左右留黑边。
-        TOOLBAR = float(self.cfg.get("toolbar", 52))
-        BORDER = float(self.cfg.get("border", 1))
+        # 雷电窗口版式（1280x771 / 1000x620 / 2200x1320 / 2400x620 四种尺寸，
+        # 960x540 / 1024x768 / 1600x900 / 1920x1080 / 2560x1440 五种分辨率像素比对实测）：
+        #   窗口宽 = 画面宽，窗口高 = 画面高 + 51；
+        #   画面在【去掉工具栏与左右边框后的区域】里等比缩放并居中，多余部分补黑边。
+        TOOLBAR = float(self.cfg.get("toolbar") or 52)
+        BORDER = float(self.cfg.get("border") if self.cfg.get("border") is not None else 1)
         scale = self.cfg.get("scale")
         if not scale:
             avail_w = max(1.0, Ww - 2 * BORDER)
@@ -386,16 +447,41 @@ class Overlay(object):
         name = wnd_title(root)[:10] or "雷电模拟器"
         if not (0 <= gx < gw and 0 <= gy < gh):
             return (name + "  画面外", "--", "--", None)
-        ix, iy = int(round(gx)), int(round(gy))
-        return (name + "  %d×%d" % (gw, gh), str(ix), str(iy), (ix, iy))
+
+        # 边界钳位：鼠标停在最右一列时 gx 可能是 1279.6，round 成 1280 就越界了
+        ix = min(gw - 1, max(0, int(round(gx))))
+        iy = min(gh - 1, max(0, int(round(gy))))
+        label = name + ("  %d×%d" % (gw, gh) if exact else "  %d×%d?" % (gw, gh))
+        self.last_live = (name, ix, iy, time.time())
+        return (label, str(ix), str(iy), (ix, iy))
 
     def refresh(self):
-        p = self.compute()
+        try:
+            p = self.compute()
+        except Exception:
+            # 换算失败不该让整个悬浮窗崩掉（比如实例配置正好在被写入）
+            return
         if p != self.payload:
             self.payload = p
             user32.InvalidateRect(self.hwnd, None, True)
 
     # ---------- 绘制 ----------
+    def fit_label(self, hdc, label, max_w):
+        """标题行按实际像素宽度截断：只删实例名，保留后面的分辨率后缀"""
+        sz = wt.SIZE()
+        name, sep, suffix = label.partition("  ")
+        text = label
+        for _ in range(len(label) + 4):
+            gdi32.GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(sz))
+            if sz.cx <= max_w or not text:
+                break
+            if name:
+                name = name[:-1]
+                text = name + sep + suffix
+            else:
+                text = text[:-1]
+        return text
+
     def paint(self, hdc):
         # 注意：分层窗口 + SetLayeredWindowAttributes 时，从内存 DC BitBlt 不会上屏，
         # 必须直接画到窗口 DC（已实测验证）。
@@ -409,6 +495,7 @@ class Overlay(object):
 
         gdi32.SelectObject(hdc, self.f_title)
         gdi32.SetTextColor(hdc, COL_DIM)
+        title = self.fit_label(hdc, title, WIN_W - 24)
         gdi32.TextOutW(hdc, 12, 8, title, len(title))
 
         gdi32.SelectObject(hdc, self.f_big)
@@ -533,9 +620,15 @@ class Overlay(object):
 
 
 def main():
-    kernel32.CreateMutexW(None, False, "Global\\LDCoordOverlaySingleInstance")
-    if ctypes.get_last_error() == 183:
+    # 单实例锁放在本会话命名空间：机器上另一个人登录后仍可自己跑一份
+    kernel32.CreateMutexW(None, False, "Local\\LDCoordOverlaySingleInstance")
+    if ctypes.get_last_error() == 183:   # ERROR_ALREADY_EXISTS
         return
+    if DEBUG:
+        try:
+            open(LOG_PATH, "w").close()   # 每次启动清空，避免日志无限增长
+        except Exception:
+            pass
     Overlay().run()
 
 

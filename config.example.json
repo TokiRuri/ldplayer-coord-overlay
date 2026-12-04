@@ -4,7 +4,10 @@
   "click_through": false,
   "dx": 0,
   "dy": 0,
-  "top_bar": null,
+  "toolbar": 52,
+  "border": 1,
+  "scale": null,
+  "auto_resolution": true,
   "guest_w": 1280,
   "guest_h": 720
 }
