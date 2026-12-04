@@ -14,6 +14,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import time
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -317,8 +318,10 @@ class Overlay(object):
         if not self.cfg.get("auto_resolution", True):
             return gw, gh
         title = wnd_title(root)
-        if title in self._res_cache:
-            return self._res_cache[title]
+        cached = self._res_cache.get(title)
+        # 缓存 2 秒即过期：改分辨率 / 重启实例后不用重启悬浮窗
+        if cached and time.time() - cached[1] < 2.0:
+            return cached[0]
         res = (gw, gh)
         try:
             exe = exe_path_of(root)
@@ -337,7 +340,7 @@ class Overlay(object):
                     break
         except Exception:
             pass
-        self._res_cache[title] = res
+        self._res_cache[title] = (res, time.time())
         return res
 
     def compute(self):
@@ -355,23 +358,23 @@ class Overlay(object):
         Ww, Wh = wr.right - wr.left, wr.bottom - wr.top
         gw, gh = self.guest_size(root)
 
-        # 雷电的画面区域：底边与窗口底边对齐，左边留 1px 边框；
-        # 默认 1:1 渲染（实测校准），放大/缩小窗口时才按比例缩放
+        # 雷电窗口版式（1280x771 / 1000x620 / 2200x1320 / 2400x620 四种尺寸像素比对实测）：
+        #   工具栏固定 52px，画面按【宽度】贴合窗口（左右各留 1px 边框），
+        #   垂直方向在工具栏以下的区域里居中；窗口过宽过矮时改为按高度贴合、左右留黑边。
+        TOOLBAR = float(self.cfg.get("toolbar", 52))
+        BORDER = float(self.cfg.get("border", 1))
         scale = self.cfg.get("scale")
         if not scale:
-            if gw <= Ww + 2 and gh <= Wh - 40:
+            avail_w = max(1.0, Ww - 2 * BORDER)
+            avail_h = max(1.0, Wh - TOOLBAR)
+            sw, sh = avail_w / float(gw), avail_h / float(gh)
+            scale = sw if sw * gh <= avail_h else sh
+            if scale <= 0.05:
                 scale = 1.0
-            else:
-                scale = min(Ww / float(gw), (Wh - 51.0) / float(gh))
-                if scale <= 0.05:
-                    scale = 1.0
         scale = float(scale)
 
-        if scale == 1.0:
-            x0 = wr.left + float(self.cfg.get("border", 1))
-        else:  # 缩放过（拉窗口/全屏）时画面按比例居中，两侧留黑边
-            x0 = wr.left + (Ww - gw * scale) / 2.0
-        y0 = wr.bottom - gh * scale
+        x0 = wr.left + (Ww - gw * scale) / 2.0
+        y0 = wr.top + TOOLBAR + (Wh - TOOLBAR - gh * scale) / 2.0
         gx = (pt.x - x0) / scale + float(self.cfg.get("dx") or 0)
         gy = (pt.y - y0) / scale + float(self.cfg.get("dy") or 0)
 
