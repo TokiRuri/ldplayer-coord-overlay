@@ -1,0 +1,20 @@
+# runtime state
+config.json
+debug.log
+*.log
+
+# personal launch script (hard-coded local Python path)
+启动坐标悬浮窗.bat
+
+# python
+__pycache__/
+*.py[cod]
+
+# editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# local duplicate of preview.png
+预览.png

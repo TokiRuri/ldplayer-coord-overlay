@@ -1,0 +1,140 @@
+# LDCoord
+
+[![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/windows/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?logo=windows&logoColor=white)](#)
+[![License](https://img.shields.io/badge/License-MIT-2ea44f)](LICENSE)
+[![Dependencies](https://img.shields.io/badge/Dependencies-none-brightgreen)](#)
+[![Stars](https://img.shields.io/github/stars/TokiRuri/ldplayer-coord-overlay?color=yellow)](https://github.com/TokiRuri/ldplayer-coord-overlay/stargazers)
+
+> 把鼠标放到雷电模拟器画面上，直接显示**模拟器内坐标**的小悬浮窗。
+> A tiny always-on-top overlay that shows **in-emulator (guest) coordinates** while your mouse hovers over an LDPlayer window.
+
+![preview](preview.png)
+
+写一键宏、点按脚本、UI 自动化时最烦的两件事：官方宏编辑器要先拖一个宏图标进画面才能看到坐标；安卓开发者选项里的「指针位置」在雷电 9 上又不显示。这个工具就是为了省掉这两步。
+
+---
+
+## 特性
+
+- **直接给模拟器坐标**，不用自己减掉 52px 的窗口工具栏，也不用心算缩放比例
+- **多开友好**：按窗口标题去匹配 `vms\config\leidianN.config`，自动读该实例的分辨率（720p / 1080p / 自定义都行）
+- **支持放大与全屏**：窗口被拉大时按比例换算，并考虑两侧黑边
+- **左键复制** `x,y` 到剪贴板，**拖动**移动窗口并记住位置，**右键**菜单可退出
+- **Ctrl+Alt+F9** 切换鼠标穿透（穿透后点不到它，只能用这个热键切回来）
+- **单文件、零第三方依赖**：只用 Python 标准库 `ctypes` 调 Win32，不需要 pywin32 / AutoHotkey / .NET
+
+## 快速开始
+
+不想用 Git：直接下 [Releases](https://github.com/TokiRuri/ldplayer-coord-overlay/releases/latest) 里的 zip，解压后双击 `start.bat`。
+
+1. 安装 [Python 3.8+](https://www.python.org/downloads/windows/)（安装时勾选 *Add Python to PATH*）
+2. 双击 `start.bat`
+3. 把鼠标移到雷电模拟器的游戏画面上，右上角小窗就会跟着跳数字
+
+只想手动跑：`pythonw ldcoord_overlay.py`
+
+## 操作
+
+| 操作 | 效果 |
+|---|---|
+| 鼠标移到模拟器画面上 | 实时显示 X / Y |
+| 左键单击悬浮窗 | 复制 `x,y` 到剪贴板（变绿提示「已复制」） |
+| 按住拖动 | 移动悬浮窗，位置自动保存 |
+| 右键 | 复制坐标 / 鼠标穿透 / 回到右上角 / 退出 |
+| `Ctrl+Alt+F9` | 切换鼠标穿透 |
+
+## 坐标是怎么算准的
+
+不是估的。校准过程：
+
+1. 用 `PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT)` 抓雷电窗口的真实像素；
+2. 用 `adb exec-out screencap -p` 抓安卓原生 1280×720 截图；
+3. 随机采 500 个模拟器内坐标点，在候选区间里网格搜索 `(scale, dx, dy)`，让两图对应位置的平均色差最小。
+
+收敛结果是 `scale = 1.0`、`dx = +1px`、`dy = 窗口高 - 720`，也就是：
+
+```
+雷电 9 默认 1:1 渲染画面，
+画面左边界  = 窗口左边 + 1px
+画面底边    = 窗口底边（贴齐）
+窗口宽 1278 < 1280，所以画面右侧被裁掉 2px
+```
+
+换算公式：
+
+```
+x_guest = (mouse_x - win_left - border) / scale + dx
+y_guest = (mouse_y - (win_bottom - guest_h * scale)) / scale + dy
+```
+
+`scale != 1.0`（拉大窗口/全屏）时，画面按比例居中，两侧补黑边。
+
+## 微调
+
+首次运行会在同目录自动生成 `config.json`：
+
+```json
+{
+  "x": 1600,            // 悬浮窗位置，自动保存
+  "y": 100,
+  "click_through": false,
+  "dx": 0,              // X 方向整体偏移（模拟器像素）
+  "dy": 0,              // Y 方向整体偏移
+  "scale": null,        // 强制指定缩放比，null = 自动判断
+  "border": 1,          // 画面左边界距窗口左边的像素
+  "guest_w": 1280,      // 自动识别分辨率失败时的兜底值
+  "guest_h": 720
+}
+```
+
+排查：设置环境变量 `LDCOORD_DEBUG=1` 再启动，会生成 `debug.log`，记录每次刷新时的鼠标位置、窗口矩形、缩放比和换算结果。
+
+## 已知限制
+
+- 只识别雷电（`dnplayer.exe` / `dnmultiplayer.exe`）。换别的模拟器需要改 `is_ld_window()`
+- 窗口被**非等比**拉伸时坐标会偏（雷电本身不允许这样拉）
+- 已做 per-monitor DPI aware，多屏不同缩放比下是物理像素
+- 只读取鼠标位置，不注入进程、不修改模拟器、不联网
+
+## FAQ
+
+**Q：安卓开发者选项里的「指针位置」不是能显示坐标吗？**
+
+在雷电 9.5.33（Android 9 AOSP，`user` 构建）上实测不行：`settings put global pointer_location 1` 能写进去，但 `dumpsys window` 里根本没有 `PointerLocation` 悬浮窗，也不会绘制坐标条；社区流传的「在 `vms` 目录放一个空的 `debug.txt`」偏方在这个版本上同样无效。更老的版本可能是有效的，新版雷电也许恢复了——如果你那边能显示，那就没必要用我这个。
+
+**Q：为什么不直接读 `adb shell wm size`？**
+
+能读，但那只告诉你分辨率，不告诉你**鼠标此刻在窗口的哪个像素上**。这个工具做的是窗口坐标 → 模拟器坐标的映射，两者互补。
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。
+
+---
+
+## English
+
+A zero-dependency Windows overlay that reports **in-emulator (guest) pixel coordinates** for LDPlayer (雷电模拟器) windows.
+
+**Why:** LDPlayer's built-in macro editor only shows coordinates after you drag a macro button onto the screen, and Android's *Pointer location* developer option does not render on LDPlayer 9.5.33 (verified: no `PointerLocation` window shows up in `dumpsys window`).
+
+**Highlights**
+
+- Shows guest coordinates directly — no manual toolbar-height subtraction
+- Multi-instance aware: resolves resolution from `vms\config\leidianN.config` by window title
+- Handles resized / fullscreen windows (proportional scale + letterboxing)
+- Left-click copies `x,y`, drag to move (position persisted), `Ctrl+Alt+F9` toggles click-through
+- Single file, standard library only (`ctypes` + Win32), no pywin32 / AHK / .NET
+
+**Quick start**
+
+1. Install Python 3.8+ and enable *Add Python to PATH*
+2. Run `start.bat`
+3. Hover the mouse over the emulator's game area
+
+**Calibration** was derived empirically, not guessed: capture the window with `PrintWindow(PW_RENDERFULLCONTENT)`, capture the guest with `adb exec-out screencap`, then grid-search `(scale, dx, dy)` over 500 random sample points to minimise mean colour difference. Result for LDPlayer 9: 1:1 rendering, frame origin at `window.left + 1px`, frame bottom flush with the window bottom, right edge cropped by 2px.
+
+Run with `LDCOORD_DEBUG=1` to write `debug.log` with per-tick geometry. Tune `dx` / `dy` in `config.json` if you see a constant offset.
+
+MIT licensed.
