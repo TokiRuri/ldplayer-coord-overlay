@@ -23,8 +23,8 @@
 - **多开友好**：按窗口标题去匹配 `vms\config\leidianN.config`，自动读该实例的分辨率，改分辨率后 2 秒内自动跟上
 - **任意分辨率**：960×540 到 2560×1440、16:9 与 4:3 均已实测（见下文对照表）
 - **支持放大与全屏**：窗口被拉大时按比例换算，并考虑两侧黑边
-- **左键复制** `x,y` 到剪贴板，**右键**菜单可退出
-- **窗口位置不折腾**：启动时自动放到光标所在屏幕的右上角，右键菜单可再回一次
+- **左键复制** `x,y` 到剪贴板，**按住可拖动**窗口位置，**右键**菜单可退出
+- **窗口位置不折腾**：启动时自动放到光标所在屏幕的右上角，右键菜单可再回一次（拖动只影响本次运行，不写配置）
 - **单文件、零第三方依赖**：只用 Python 标准库 `ctypes` 调 Win32，不需要 pywin32 / AutoHotkey / .NET
 
 ## 快速开始
@@ -45,20 +45,20 @@
 | 鼠标移到模拟器画面上 | 底部小字实时显示悬停位置 |
 | 在画面上单击左键 | **锁定该点**，大号数字不再随鼠标变化（标题出现「·锁定」） |
 | 左键单击悬浮窗 | 复制锁定的 `x,y` 到剪贴板（变绿提示「已复制」） |
+| 按住悬浮窗拖动 | 移动窗口位置。按下后移动超过 3px 才算拖动，底部显示「拖动中…」，松手提示「位置已移动」；**位置只在本次运行内有效，不写配置文件** |
 | 右键 | 复制坐标 / 取消锁定（回到实时） / 鼠标穿透 / 回到右上角 / 退出 |
-| `Ctrl+Alt+C` | 复制坐标，鼠标穿透时也能用 |
 | `Ctrl+Alt+F9` | 切换鼠标穿透，穿透后点不到它，只能用这个热键切回来 |
 
-热键固定为上面两个，不提供自定义。
+热键固定，不提供自定义；复制只能用鼠标点悬浮窗（或右键菜单）。
 
 ## 窗口位置
 
-悬浮窗**不支持拖动**（拖了也不会动，这是有意的）。启动时的位置规则：
+启动时的位置规则：
 
 1. `config.json` 里写了有效的 `x` / `y` → 放在那里
 2. 否则（`null`、没写、或坐标落在屏幕外）→ 放在**光标所在那块屏幕**的右上角
 
-想换位置有三个办法：改 `config.json` 里的 `x` / `y` 后重启；右键菜单点「回到右上角」；或者直接把窗口所在位置当成配置（再次启动会回到右上角）。
+运行中可以按住悬浮窗拖动，但那只是临时挪一下，**不会写回 `config.json`**：关掉再启动还是按上面的规则定位。想固定位置就改 `x` / `y`；想把它叫回光标所在屏幕的右上角，右键点「回到右上角」。
 
 ## 为什么要「锁定」而不是实时跟随
 
@@ -66,7 +66,7 @@
 
 v1.2 起改成单击锁存：
 
-- 鼠标在画面上按下左键的瞬间记下该点（`GetAsyncKeyState` 轮询，**不装全局钩子、不注入任何进程**）
+- 鼠标在画面上按下左键的瞬间记下该点（独立线程每 4ms 读一次 `GetAsyncKeyState`，**不装全局钩子、不注入任何进程**）
 - 之后无论鼠标移动到哪儿、隔多久，大号数字都是那个点，复制到的也是它
 - 悬停位置放在底部小字里，瞄准时仍然有实时反馈
 - 连点同一个位置不会反复弹提示；点悬浮窗本身不会被误锁
@@ -109,7 +109,7 @@ y_guest = (mouse_y - y0) / scale + dy
 
 ```json
 {
-  "x": null,               // 窗口位置；null = 启动时放到光标所在屏右上角
+  "x": null,               // 启动位置；null = 光标所在屏右上角。拖动不会改写这里
   "y": null,
   "click_through": false,
   "dx": 0,                 // X 方向整体偏移（模拟器像素）
@@ -134,6 +134,7 @@ y_guest = (mouse_y - y0) / scale + dy
 - 只识别雷电（`dnplayer.exe` / `dnmultiplayer.exe`）。换别的模拟器需要改 `is_ld_window()`
 - 窗口被**非等比**拉伸时坐标会偏（雷电本身不允许这样拉）
 - 已做 per-monitor DPI aware，多屏不同缩放比下是物理像素
+- 左键用 4ms 轮询检测（不装钩子），实测按下与抬起间隔 5ms 也能锁住；代价是程序运行时把系统时钟精度提到 1ms（退出时还原）
 - 只读取鼠标位置与左键状态，不装全局输入钩子、不注入进程、不修改模拟器、不联网
 
 ## FAQ
@@ -170,10 +171,10 @@ A zero-dependency Windows overlay that reports **in-emulator (guest) pixel coord
 - Multi-instance aware: resolves resolution from `vms\config\leidianN.config` by window title
 - Handles resized / fullscreen windows (proportional scale + letterboxing)
 - Left-click copies `x,y`, right-click opens the menu
-- No dragging: the overlay places itself in the top-right corner of the monitor under the cursor at startup (or wherever `x`/`y` says), and the menu has a *回到右上角* item
+- Drag the overlay to move it (the move lasts for this run only and is not written back to `config.json`); at startup it sits in the top-right corner of the monitor under the cursor, or wherever `x`/`y` says
 - Single file, standard library only (`ctypes` + Win32), no pywin32 / AHK / .NET
 
-**Why pin instead of follow?** Reading a coordinate and moving the mouse fight over the same pointer: to copy you must move to the overlay, and on the way the reading turns into whatever edge pixel you crossed. From v1.2 the left button pins the point (polled via `GetAsyncKeyState` — no global hook, nothing injected into any process); the live hover value moves to the small bottom line. Set `lock_on_click` to `false` in `config.json` to get the old v1.1 behaviour back.
+**Why pin instead of follow?** Reading a coordinate and moving the mouse fight over the same pointer: to copy you must move to the overlay, and on the way the reading turns into whatever edge pixel you crossed. From v1.2 the left button pins the point (a 4 ms `GetAsyncKeyState` poll on a worker thread — no global hook, nothing injected into any process); the live hover value moves to the small bottom line. Set `lock_on_click` to `false` in `config.json` to get the old v1.1 behaviour back.
 
 **Quick start**
 

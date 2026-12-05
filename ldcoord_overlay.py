@@ -5,12 +5,12 @@ LDCoord —— 雷电模拟器坐标悬浮窗（纯 Win32 + ctypes，无需任�
 用法：鼠标移到雷电模拟器窗口的画面上，悬浮窗显示模拟器内坐标（默认 1280x720）。
   · 在画面上单击 = 锁定这一个点的坐标（之后鼠标怎么移动，读数都不再变）
   · 左键单击悬浮窗 = 复制锁定的 "x,y" 到剪贴板
+  · 按住悬浮窗拖动 = 移动窗口位置（只是在本次运行内移动，不写配置文件）
   · 右键 = 菜单（复制 / 取消锁定 / 鼠标穿透 / 回右上角 / 退出）
-  · Ctrl+Alt+C = 复制（鼠标穿透时也能用）
   · Ctrl+Alt+F9 = 切换鼠标穿透（穿透后点不到它，只能用这个热键切回来）
 
-窗口不支持拖动：位置固定在启动时所在屏幕的右上角，
-想换位置可以在 config.json 里写 x / y，或者点右键菜单的「回到右上角」。
+窗口位置只在这份运行里有效：下次启动仍会回到 config.json 里的 x / y，
+没写或写得不在屏幕上时，就落在光标所在屏幕的右上角。
 
 为什么要"锁定"：读取和操作抢同一个鼠标指针。原来实时跟随，你想复制就得把鼠标
 移向悬浮窗，而移动路上读数已经变成边缘坐标了，复制到的是另一个点。改成单击即
@@ -22,6 +22,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import threading
 import time
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -101,6 +102,11 @@ user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p]
 user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
 user32.RegisterHotKey.restype = ctypes.c_bool
 user32.RegisterHotKey.argtypes = [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT]
+user32.UnregisterHotKey.restype = ctypes.c_bool
+user32.UnregisterHotKey.argtypes = [wt.HWND, ctypes.c_int]
+user32.SetCapture.argtypes = [wt.HWND]
+user32.ReleaseCapture.argtypes = []
+user32.SetCursor.argtypes = [wt.HANDLE]
 user32.MonitorFromPoint.restype = wt.HMONITOR
 user32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
 user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFO)]
@@ -115,6 +121,7 @@ user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
 user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
 user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 user32.PostQuitMessage.argtypes = [ctypes.c_int]
@@ -194,8 +201,12 @@ VK_LBUTTON = 0x01
 VK_F9 = 0x78
 VK_C = 0x43
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
-HK_COPY, HK_THROUGH = 1, 2          # RegisterHotKey 的热键编号
-TICK_MS = 10          # 刷新周期：也是"点下左键 → 锁定"的最大延迟
+HK_THROUGH = 2        # RegisterHotKey 的热键编号
+MSG_PRESS = 0x8002    # 自定义消息（WM_APP+2）：按键线程通知"左键按下了，坐标是这两个"
+IDC_ARROW, IDC_SIZEALL = 32512, 32646
+TICK_MS = 20          # 界面刷新周期（悬停读数）
+PRESS_POLL_MS = 4     # 按键轮询间隔：决定"按下"被察觉的最长延迟
+DRAG_SLOP = 3         # 移动超过这么多像素才算拖动，否则算单击复制
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, "config.json")
@@ -291,6 +302,26 @@ def exe_name_of(hwnd):
     return ""
 
 
+# exe_name_of 每次要 OpenProcess + 查进程路径，一帧一次太贵（实测把 10ms 的定时器
+# 拖到 15.6ms，短按就漏）。这里按 (hwnd, 标题) 缓存几秒：标题变了或过期就重新查，
+# 窗口句柄被系统复用时也不会张冠李戴。
+_EXE_CACHE = {}
+EXE_CACHE_SEC = 5.0
+
+
+def exe_name_cached(hwnd, title):
+    key = (hwnd, title)
+    now = time.time()
+    hit = _EXE_CACHE.get(key)
+    if hit and now - hit[1] < EXE_CACHE_SEC:
+        return hit[0]
+    name = exe_name_of(hwnd)
+    if len(_EXE_CACHE) > 64:          # 兜住多开时标题频繁变化的情况
+        _EXE_CACHE.clear()
+    _EXE_CACHE[key] = (name, now)
+    return name
+
+
 def exe_path_of(hwnd):
     pid = wt.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
@@ -310,7 +341,7 @@ def exe_path_of(hwnd):
 
 
 def is_ld_window(hwnd):
-    return bool(hwnd) and exe_name_of(hwnd) in ("dnplayer.exe", "dnmultiplayer.exe")
+    return bool(hwnd) and exe_name_cached(hwnd, wnd_title(hwnd)) in ("dnplayer.exe", "dnmultiplayer.exe")
 
 
 def wnd_title(hwnd):
@@ -325,6 +356,12 @@ def client_box(hwnd):
     pt = wt.POINT(0, 0)
     user32.ClientToScreen(hwnd, ctypes.byref(pt))
     return pt.x, pt.y, cr.right - cr.left, cr.bottom - cr.top
+
+
+def signed32(v):
+    """WPARAM/LPARAM 是无符号传过来的，还原成有符号坐标（负坐标 = 副屏在左边）"""
+    v &= 0xFFFFFFFF
+    return v - 0x100000000 if v >= 0x80000000 else v
 
 
 def set_clipboard(text):
@@ -365,17 +402,20 @@ class Overlay(object):
         self.cur_hit = None         # 本帧鼠标在画面上的坐标：(标题, x, y)
         self.hover_text = None      # 悬停小字："悬停 640,359"
         self.flash_text = None      # 底部临时提示（已复制 / 已锁定）
-        self._lbtn_down = False
         self._sig = None
         self._res_cache = {}
         self.last_live = None
+        self.drag_from = None       # 拖动起点（屏幕坐标）
+        self.drag_origin = None     # 按下那一刻窗口左上角
+        self.dragging = False
+        self._watch_stop = threading.Event()
 
         self.hinst = kernel32.GetModuleHandleW(None)
         self._proc = WNDPROC(self._wndproc)
         wc = WNDCLASSW()
         wc.lpfnWndProc = self._proc
         wc.hInstance = self.hinst
-        wc.hCursor = user32.LoadCursorW(None, 32512)   # IDC_ARROW
+        wc.hCursor = user32.LoadCursorW(None, IDC_ARROW)
         wc.lpszClassName = CLS_NAME
         user32.RegisterClassW(ctypes.byref(wc))
 
@@ -384,7 +424,7 @@ class Overlay(object):
             ex |= WS_EX_TRANSPARENT
 
         # 位置：config 里写了有效坐标就用它，否则放到光标所在屏幕的右上角。
-        # （不支持拖动，也不会把位置写回 config，避免"拖了不生效/下次又跑掉"）
+        # 拖动只在本次运行内改变位置，不写回 config，避免"下次启动位置又跑掉"。
         x, y = self.cfg.get("x"), self.cfg.get("y")
         if x is None or y is None or not on_any_monitor(x, y):
             x, y = default_pos()
@@ -404,10 +444,12 @@ class Overlay(object):
         self.f_small = gdi32.CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 134, 0, 0, 5, 0, "Microsoft YaHei UI")
         self.f_title = gdi32.CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, 134, 0, 0, 5, 0, "Microsoft YaHei UI")
 
-        user32.RegisterHotKey(self.hwnd, HK_COPY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_C)
+        self.cur_drag = user32.LoadCursorW(None, IDC_SIZEALL)   # 拖动时显示四向箭头
+
         user32.RegisterHotKey(self.hwnd, HK_THROUGH, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9)
         user32.ShowWindow(self.hwnd, SW_SHOWNA)
         user32.SetTimer(self.hwnd, 1, TICK_MS, None)
+        self.start_click_watcher()
 
     # ---------- 位置 / 穿透 ----------
     def move_top_right(self):
@@ -567,21 +609,37 @@ class Overlay(object):
         else:
             self.flash("已锁定 %d,%d" % (x, y))
 
-    def check_click(self):
-        """左键一按下就锁存当前悬停点。
+    def start_click_watcher(self):
+        """按键监听线程（不装钩子、不注入，只读 GetAsyncKeyState）
 
-        用 GetAsyncKeyState 轮询而不是装全局鼠标钩子：不挂钩子就不碰任何进程的输入
-        链路，也不会被杀软/反作弊盯上；0x0001 位表示"上次查询之后按下过"，
-        所以即使按下与抬起都落在两次轮询之间（极快的一点）也不会漏。
+        为什么不放在 WM_TIMER 里：SetTimer 的周期会被系统量化到 15.6ms（64Hz），
+        按下与抬起都落在同一个间隔内的快点击会被漏掉；而且那时锁存用的是上一帧
+        算出的坐标，快速移动鼠标时可能差出几十像素。这里 4ms 轮询一次，一发现
+        按下就把它那一刻的光标位置随消息交给窗口线程去换算。
         """
-        if not self.cfg.get("lock_on_click", True):
+        def loop():
+            prev = False
+            while not self._watch_stop.is_set():
+                if self.cfg.get("lock_on_click", True):
+                    st = user32.GetAsyncKeyState(VK_LBUTTON) & 0xFFFF
+                    down = bool(st & 0x8000)
+                    # 0x0001 位兜住"两次查询之间按下过"，down 边沿兜住持续按住
+                    if (st & 0x0001) or (down and not prev):
+                        pt = wt.POINT()
+                        user32.GetCursorPos(ctypes.byref(pt))
+                        user32.PostMessageW(self.hwnd, MSG_PRESS, pt.x, pt.y)
+                    prev = down
+                else:
+                    prev = False
+                self._watch_stop.wait(PRESS_POLL_MS / 1000.0)
+        threading.Thread(target=loop, daemon=True).start()
+
+    def latch_at(self, px, py):
+        """按下那一刻落在画面上就锁存这个点（坐标是按键线程当场取的，不是缓存值）"""
+        g = self.guest_at(px, py)
+        if not g or not g[6]:
             return
-        st = user32.GetAsyncKeyState(VK_LBUTTON) & 0xFFFF
-        down = bool(st & 0x8000)
-        pressed = bool(st & 0x0001) or (down and not self._lbtn_down)
-        self._lbtn_down = down
-        if pressed and self.cur_hit:
-            self.latch(*self.cur_hit)
+        self.latch(g[0], g[4], g[5])
 
     def refresh(self):
         try:
@@ -597,10 +655,6 @@ class Overlay(object):
 
     def tick(self):
         self.refresh()
-        try:
-            self.check_click()
-        except Exception:
-            pass
 
     # ---------- 绘制 ----------
     def fit_label(self, hdc, label, max_w):
@@ -649,7 +703,9 @@ class Overlay(object):
         gdi32.TextOutW(hdc, 12, 72, hint, len(hint))
 
     def hint(self):
-        """底部小字：临时提示 > 实时悬停 > 常规说明"""
+        """底部小字：拖动中 > 临时提示 > 实时悬停 > 常规说明"""
+        if self.dragging:
+            return "拖动中…松手结束", COL_DIM
         if self.flash_text:
             return self.flash_text, COL_OK
         if self.hover_text:
@@ -728,30 +784,90 @@ class Overlay(object):
             else:
                 self.tick()
             return 0
-        if msg == 0x0202:  # WM_LBUTTONUP：单击悬浮窗 = 复制
-            self.do_copy()
+        if msg == 0x0201:  # WM_LBUTTONDOWN：按下先记录起点，等移动超过阈值才算拖动
+            self.drag_from = wt.POINT()
+            user32.GetCursorPos(ctypes.byref(self.drag_from))
+            r = wt.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(r))
+            self.drag_origin = (r.left, r.top)
+            self.dragging = False
+            user32.SetCapture(hwnd)
+            return 0
+        if msg == 0x0200 and self.drag_from is not None:  # WM_MOUSEMOVE
+            pt = wt.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            dx, dy = pt.x - self.drag_from.x, pt.y - self.drag_from.y
+            if not self.dragging and (abs(dx) > DRAG_SLOP or abs(dy) > DRAG_SLOP):
+                self.dragging = True
+                user32.SetCursor(self.cur_drag)
+                user32.InvalidateRect(hwnd, None, False)   # 让"拖动中…"立刻出现在底部
+            if self.dragging:
+                user32.SetWindowPos(hwnd, -1, self.drag_origin[0] + dx, self.drag_origin[1] + dy,
+                                    0, 0, 0x0001 | 0x0004 | 0x0010)
+            return 0
+        if msg == 0x0020:  # WM_SETCURSOR：拖动过程中保持四向箭头
+            if self.dragging:
+                user32.SetCursor(self.cur_drag)
+                return 1
+            return 0
+        if msg == 0x0202:  # WM_LBUTTONUP：拖动过就是移动窗口，没拖动过就是复制
+            was_drag = self.dragging
+            self.drag_from = None
+            self.dragging = False
+            user32.ReleaseCapture()
+            user32.SetCursor(user32.LoadCursorW(None, IDC_ARROW))
+            if was_drag:
+                # 只移动窗口，不写 config：位置只在这份运行里有效
+                self.flash("位置已移动")
+            else:
+                self.do_copy()
+            return 0
+        if msg == 0x0215:  # WM_CAPTURECHANGED：捕获被抢走（比如弹出菜单）时收尾
+            if self.drag_from is not None:
+                user32.SetCursor(user32.LoadCursorW(None, IDC_ARROW))
+            self.drag_from = None
+            self.dragging = False
             return 0
         if msg == 0x0205:  # WM_RBUTTONUP
             self.menu()
             return 0
-        if msg == 0x0312 and wp == HK_COPY:      # WM_HOTKEY：Ctrl+Alt+C 复制
-            self.do_copy()
-            return 0
         if msg == 0x0312 and wp == HK_THROUGH:   # WM_HOTKEY：Ctrl+Alt+F9 切换穿透
             self.toggle_through()
+            return 0
+        if msg == MSG_PRESS:                     # 按键线程报告：左键按下，坐标在 wp/lp
+            try:
+                self.latch_at(signed32(wp), signed32(lp))
+            except Exception:
+                pass
             return 0
         if msg == 0x0084:  # WM_NCHITTEST
             return 1
         if msg == 0x0002:  # WM_DESTROY
+            self._watch_stop.set()
             user32.PostQuitMessage(0)
             return 0
         return user32.DefWindowProcW(hwnd, msg, wp, lp)
 
     def run(self):
-        msg = wt.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            user32.TranslateMessage(ctypes.byref(msg))
-            user32.DispatchMessageW(ctypes.byref(msg))
+        # 把系统时钟精度提到 1ms：否则 time.sleep / SetTimer 会被量化到 15.6ms，
+        # 按键线程的 4ms 轮询就变成 15.6ms，快点击会漏。退出时还原。
+        try:
+            winmm = ctypes.WinDLL("winmm")
+            winmm.timeBeginPeriod(1)
+        except Exception:
+            winmm = None
+        try:
+            msg = wt.MSG()
+            while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            self._watch_stop.set()
+            if winmm:
+                try:
+                    winmm.timeEndPeriod(1)
+                except Exception:
+                    pass
 
 
 def main():
