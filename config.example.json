@@ -11,5 +11,7 @@
   "guest_w": 1280,
   "guest_h": 720,
   "lock_on_click": true,
-  "auto_copy": false
+  "auto_copy": false,
+  "hotkey_copy": "Ctrl+Alt+C",
+  "hotkey_click_through": "Ctrl+Alt+F9"
 }

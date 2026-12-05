@@ -24,7 +24,7 @@
 - **任意分辨率**：960×540 到 2560×1440、16:9 与 4:3 均已实测（见下文对照表）
 - **支持放大与全屏**：窗口被拉大时按比例换算，并考虑两侧黑边
 - **左键复制** `x,y` 到剪贴板，**拖动**移动窗口并记住位置，**右键**菜单可退出
-- **Ctrl+Alt+C** 复制、**Ctrl+Alt+F9** 切换鼠标穿透（穿透后点不到它，只能用热键操作）
+- **两个热键均可自定义**（`config.json` 里改字符串，菜单里点「重新加载配置」即时生效）
 - **单文件、零第三方依赖**：只用 Python 标准库 `ctypes` 调 Win32，不需要 pywin32 / AutoHotkey / .NET
 
 ## 快速开始
@@ -45,10 +45,25 @@
 | 鼠标移到模拟器画面上 | 底部小字实时显示悬停位置 |
 | 在画面上单击左键 | **锁定该点**，大号数字不再随鼠标变化（标题出现「·锁定」） |
 | 左键单击悬浮窗 | 复制锁定的 `x,y` 到剪贴板（变绿提示「已复制」） |
-| `Ctrl+Alt+C` | 同上，鼠标穿透时也能用 |
-| 按住拖动 | 移动悬浮窗，位置自动保存 |
-| 右键 | 复制坐标 / 取消锁定（回到实时） / 鼠标穿透 / 回到右上角 / 退出 |
-| `Ctrl+Alt+F9` | 切换鼠标穿透 |
+| 按住悬浮窗拖动 | 移动窗口。按下时光标变成四向箭头、底部显示「拖动中…」，松手后提示「位置已保存」 |
+| 右键 | 复制坐标 / 取消锁定（回到实时） / 鼠标穿透 / 回到右上角 / 编辑配置 / 重新加载配置 / 退出 |
+| `Ctrl+Alt+C` | 复制坐标（可改），鼠标穿透时也能用 |
+| `Ctrl+Alt+F9` | 切换鼠标穿透（可改），穿透后点不到它，只能用热键切回来 |
+
+## 改快捷键
+
+`config.json` 里两个字段，格式是「修饰键 + 一个主键」，修饰键从 `Ctrl` / `Alt` / `Shift` / `Win` 里任选，顺序随意：
+
+```json
+"hotkey_copy": "Ctrl+Alt+C",
+"hotkey_click_through": "Ctrl+Alt+F9"
+```
+
+可以写成 `F8`、`Shift+F2`、`Ctrl+Shift+S`、`Ctrl+Alt+Num5`……主键支持 `A`~`Z`、`0`~`9`、`F1`~`F24`、`Num0`~`Num9`、方向键、`Space`、`Home` / `End` / `Insert` / `Delete` / `PageUp` / `PageDown` 等。
+
+改完不用重启：右键悬浮窗 →「重新加载配置」。菜单里会直接显示当前绑定的热键；如果写错了（格式不对）或组合被别的程序占用，菜单项会显示「热键不可用」，悬浮窗底部也会提示原因。想直接打开配置文件，点右键菜单里的「编辑 config.json（改热键）」。
+
+> 热键是全局注册的（`RegisterHotKey`），只在悬浮窗运行时有效；关掉后热键自动释放。
 
 ## 为什么要「锁定」而不是实时跟随
 
@@ -111,7 +126,9 @@ y_guest = (mouse_y - y0) / scale + dy
   "guest_w": 1280,
   "guest_h": 720,
   "lock_on_click": true,   // 画面上单击即锁定；false = 退回纯实时跟随（v1.1 行为）
-  "auto_copy": false       // 锁定时顺便复制到剪贴板（穿透模式下尤其省事）
+  "auto_copy": false,      // 锁定时顺便复制到剪贴板（穿透模式下尤其省事）
+  "hotkey_copy": "Ctrl+Alt+C",           // 复制热键，可改
+  "hotkey_click_through": "Ctrl+Alt+F9"  // 穿透热键，可改
 }
 ```
 
@@ -159,7 +176,8 @@ A zero-dependency Windows overlay that reports **in-emulator (guest) pixel coord
 - Shows guest coordinates directly — no manual toolbar-height subtraction
 - Multi-instance aware: resolves resolution from `vms\config\leidianN.config` by window title
 - Handles resized / fullscreen windows (proportional scale + letterboxing)
-- Left-click copies `x,y`, drag to move (position persisted), `Ctrl+Alt+C` copies, `Ctrl+Alt+F9` toggles click-through
+- Left-click copies `x,y`, drag to move (position persisted; the cursor turns into a four-way arrow and the overlay says so while dragging)
+- Both hotkeys are rebindable in `config.json` (`hotkey_copy`, `hotkey_click_through`) and take effect from the right-click menu's *重新加载配置* without a restart
 - Single file, standard library only (`ctypes` + Win32), no pywin32 / AHK / .NET
 
 **Why pin instead of follow?** Reading a coordinate and moving the mouse fight over the same pointer: to copy you must move to the overlay, and on the way the reading turns into whatever edge pixel you crossed. From v1.2 the left button pins the point (polled via `GetAsyncKeyState` — no global hook, nothing injected into any process); the live hover value moves to the small bottom line. Set `lock_on_click` to `false` in `config.json` to get the old v1.1 behaviour back.
