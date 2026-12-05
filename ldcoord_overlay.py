@@ -2,15 +2,15 @@
 """
 LDCoord —— 雷电模拟器坐标悬浮窗（纯 Win32 + ctypes，无需任何第三方库）
 
-用法：鼠标移到雷电模拟器窗口的画面上，悬浮窗实时显示模拟器内坐标（默认 1280x720）。
+用法：鼠标移到雷电模拟器窗口的画面上，悬浮窗显示模拟器内坐标（默认 1280x720）。
   · 在画面上单击 = 锁定这一个点的坐标（之后鼠标怎么移动，读数都不再变）
   · 左键单击悬浮窗 = 复制锁定的 "x,y" 到剪贴板
-  · 按住拖动 = 移动悬浮窗位置（位置会记住）
-  · 右键 = 菜单（复制 / 取消锁定 / 鼠标穿透 / 回右上角 / 编辑配置 / 退出）
-  · 两个热键都可在 config.json 里改：
-      "hotkey_copy"         默认 Ctrl+Alt+C   复制坐标（鼠标穿透时也能用）
-      "hotkey_click_through" 默认 Ctrl+Alt+F9  切换鼠标穿透
-    改完在右键菜单里点「重新加载配置」即可生效，不用重启。
+  · 右键 = 菜单（复制 / 取消锁定 / 鼠标穿透 / 回右上角 / 退出）
+  · Ctrl+Alt+C = 复制（鼠标穿透时也能用）
+  · Ctrl+Alt+F9 = 切换鼠标穿透（穿透后点不到它，只能用这个热键切回来）
+
+窗口不支持拖动：位置固定在启动时所在屏幕的右上角，
+想换位置可以在 config.json 里写 x / y，或者点右键菜单的「回到右上角」。
 
 为什么要"锁定"：读取和操作抢同一个鼠标指针。原来实时跟随，你想复制就得把鼠标
 移向悬浮窗，而移动路上读数已经变成边缘坐标了，复制到的是另一个点。改成单击即
@@ -27,7 +27,6 @@ import time
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
 # ---------------- DPI 感知（保证鼠标/窗口坐标都是物理像素） ----------------
 try:
@@ -102,9 +101,6 @@ user32.SetTimer.argtypes = [wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p]
 user32.KillTimer.argtypes = [wt.HWND, ctypes.c_size_t]
 user32.RegisterHotKey.restype = ctypes.c_bool
 user32.RegisterHotKey.argtypes = [wt.HWND, ctypes.c_int, wt.UINT, wt.UINT]
-user32.UnregisterHotKey.restype = ctypes.c_bool
-user32.UnregisterHotKey.argtypes = [wt.HWND, ctypes.c_int]
-user32.SetCursor.argtypes = [wt.HANDLE]
 user32.MonitorFromPoint.restype = wt.HMONITOR
 user32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
 user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFO)]
@@ -172,17 +168,9 @@ user32.CloseClipboard.restype = ctypes.c_bool
 user32.CloseClipboard.argtypes = []
 user32.MessageBoxW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT]
 user32.DestroyWindow.argtypes = [wt.HWND]
-user32.SetCapture.argtypes = [wt.HWND]
-user32.ReleaseCapture.argtypes = []
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetWindowThreadProcessId.restype = wt.DWORD
 user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
-kernel32.GetCurrentThreadId.restype = wt.DWORD
-kernel32.GetCurrentThreadId.argtypes = []
-shell32.ShellExecuteW.restype = ctypes.c_void_p
-shell32.ShellExecuteW.argtypes = [wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR,
-                                  wt.LPCWSTR, ctypes.c_int]
 
 # ---------------- 常量 ----------------
 CLS_NAME = "LDCoordOverlayWnd"
@@ -203,12 +191,11 @@ GWL_EXSTYLE = -20
 SRCCOPY = 0x00CC0020
 TRANSPARENT_BK = 1
 VK_LBUTTON = 0x01
-MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x0008, 0x4000
-HK_COPY, HK_THROUGH = 1, 2          # RegisterHotKey 的热键编号（菜单/消息共用）
-MSG_RELOAD = 0x8001                 # 自定义消息（WM_APP+1）：转到窗口线程重载配置
-IDC_ARROW, IDC_SIZEALL = 32512, 32646
-TICK_MS = 20          # 刷新周期：也是"点下左键 → 锁定"的最大延迟
-DRAG_SLOP = 2         # 移动超过这么多像素才算拖动，否则算单击
+VK_F9 = 0x78
+VK_C = 0x43
+MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
+HK_COPY, HK_THROUGH = 1, 2          # RegisterHotKey 的热键编号
+TICK_MS = 10          # 刷新周期：也是"点下左键 → 锁定"的最大延迟
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, "config.json")
@@ -228,88 +215,7 @@ DEFAULT_CFG = {
     "guest_h": 720,
     "lock_on_click": True,   # 在画面上单击即锁定该点坐标（关闭则退回纯实时跟随）
     "auto_copy": False,      # 锁定后顺便复制到剪贴板（穿透模式下尤其有用）
-    "hotkey_copy": "Ctrl+Alt+C",           # 复制坐标
-    "hotkey_click_through": "Ctrl+Alt+F9", # 切换鼠标穿透
 }
-
-# 热键写法：Ctrl / Alt / Shift / Win 任意组合，最后接一个主键，例如
-#   "Ctrl+Alt+C"、"F8"、"Shift+F2"、"Ctrl+Alt+Num5"
-VK_ALIASES = {
-    "BACKSPACE": 0x08, "BKSP": 0x08, "TAB": 0x09,
-    "ENTER": 0x0D, "RETURN": 0x0D,
-    "ESC": 0x1B, "ESCAPE": 0x1B,
-    "SPACE": 0x20, "SPACEBAR": 0x20,
-    "PAGEUP": 0x21, "PGUP": 0x21, "PAGEDOWN": 0x22, "PGDN": 0x22,
-    "END": 0x23, "HOME": 0x24,
-    "LEFT": 0x25, "UP": 0x26, "RIGHT": 0x27, "DOWN": 0x28,
-    "INSERT": 0x2D, "INS": 0x2D, "DELETE": 0x2E, "DEL": 0x2E,
-    "PRINTSCREEN": 0x2C, "PRTSC": 0x2C,
-    "NUMLOCK": 0x90, "SCROLLLOCK": 0x91,
-    "SEMICOLON": 0xBA, "PLUS": 0xBB, "COMMA": 0xBC, "MINUS": 0xBD,
-    "PERIOD": 0xBE, "SLASH": 0xBF, "TILDE": 0xC0,
-    "LBRACKET": 0xDB, "BACKSLASH": 0xDC, "RBRACKET": 0xDD, "QUOTE": 0xDE,
-}
-MOD_WORDS = {"CTRL": MOD_CONTROL, "CONTROL": MOD_CONTROL, "ALT": MOD_ALT,
-             "SHIFT": MOD_SHIFT, "WIN": MOD_WIN, "WINDOWS": MOD_WIN,
-             "SUPER": MOD_WIN, "META": MOD_WIN}
-
-
-def key_to_vk(name):
-    """单个主键名 → 虚拟键码；不认识返回 None"""
-    if len(name) == 1 and ("A" <= name <= "Z" or "0" <= name <= "9"):
-        return ord(name)
-    if name in VK_ALIASES:
-        return VK_ALIASES[name]
-    if name.startswith("F") and name[1:].isdigit():
-        n = int(name[1:])
-        if 1 <= n <= 24:
-            return 0x70 + n - 1
-    if name.startswith("NUM") and name[3:].isdigit():
-        n = int(name[3:])
-        if 0 <= n <= 9:
-            return 0x60 + n
-    return None
-
-
-def parse_hotkey(text):
-    """'Ctrl+Alt+C' → (mods, vk)；格式不合法返回 None。
-
-    只写修饰键（如 "Ctrl+Alt"）不算合法热键，否则会把修饰键本身注册出去。
-    返回的 mods 带 MOD_NOREPEAT：按住不放只触发一次，避免剪贴板被刷屏。
-    """
-    if not isinstance(text, str) or not text.strip():
-        return None
-    mods, vk = 0, None
-    for part in text.upper().replace(" ", "").split("+"):
-        if not part:
-            return None
-        if part in MOD_WORDS:
-            bit = MOD_WORDS[part]
-            if mods & bit:                # 重复写修饰键（Ctrl+Ctrl+C）视为笔误
-                return None
-            mods |= bit
-            continue
-        v = key_to_vk(part)
-        if v is None or vk is not None:   # 主键只能有一个
-            return None
-        vk = v
-    if vk is None:
-        return None
-    return mods | MOD_NOREPEAT, vk
-
-
-def register_hotkey(hwnd, hkid, text):
-    """注册/换绑一个热键；成功返回 None，失败返回中文原因"""
-    spec = parse_hotkey(text)
-    if not spec:
-        return "格式不对"
-    user32.UnregisterHotKey(hwnd, hkid)
-    if user32.RegisterHotKey(hwnd, hkid, spec[0], spec[1]):
-        return None
-    err = ctypes.get_last_error()
-    if err == 1409:      # ERROR_HOTKEY_ALREADY_REGISTERED
-        return "被别的程序占用"
-    return "注册失败（%d）" % err
 
 
 def load_cfg():
@@ -336,6 +242,34 @@ def save_cfg(cfg):
             json.dump(cfg, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
+
+# ---------------- 窗口位置 ----------------
+def work_area_near_cursor():
+    """光标所在那块屏幕的可用区域 (left, top, right, bottom)"""
+    pt = wt.POINT()
+    user32.GetCursorPos(ctypes.byref(pt))
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(mi)
+    hmon = user32.MonitorFromPoint(pt, 2)      # MONITOR_DEFAULTTONEAREST
+    if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+        return mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom
+    return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+
+def default_pos():
+    """默认位置：光标所在屏幕的右上角（多显示器时不固定在主屏）"""
+    left, top, right, _ = work_area_near_cursor()
+    return right - WIN_W - 24, top + 24
+
+
+def on_any_monitor(x, y):
+    """配置里写的 x/y 是否落在某块屏幕上（判断窗口会不会跑到看不见的地方）"""
+    try:
+        pt = wt.POINT(int(x) + WIN_W // 2, int(y) + WIN_H // 2)
+    except (TypeError, ValueError):
+        return False
+    return bool(user32.MonitorFromPoint(pt, 0))   # MONITOR_DEFAULTTONULL
 
 
 # ---------------- 窗口识别 ----------------
@@ -426,17 +360,12 @@ class Overlay(object):
     def __init__(self):
         self.cfg = load_cfg()
         self.hwnd = None
-        self.drag_start = None
-        self.drag_origin = None
-        self.moved = False
         self.payload = ("把鼠标移到模拟器窗口上", "--", "--", None)
         self.lock_payload = None    # 单击锁定的坐标：(标题, X, Y, (x, y))
         self.cur_hit = None         # 本帧鼠标在画面上的坐标：(标题, x, y)
         self.hover_text = None      # 悬停小字："悬停 640,359"
         self.flash_text = None      # 底部临时提示（已复制 / 已锁定）
         self._lbtn_down = False
-        self._dragging = False
-        self.hotkey_err = {}
         self._sig = None
         self._res_cache = {}
         self.last_live = None
@@ -446,7 +375,7 @@ class Overlay(object):
         wc = WNDCLASSW()
         wc.lpfnWndProc = self._proc
         wc.hInstance = self.hinst
-        wc.hCursor = user32.LoadCursorW(None, IDC_ARROW)
+        wc.hCursor = user32.LoadCursorW(None, 32512)   # IDC_ARROW
         wc.lpszClassName = CLS_NAME
         user32.RegisterClassW(ctypes.byref(wc))
 
@@ -454,9 +383,11 @@ class Overlay(object):
         if self.cfg.get("click_through"):
             ex |= WS_EX_TRANSPARENT
 
+        # 位置：config 里写了有效坐标就用它，否则放到光标所在屏幕的右上角。
+        # （不支持拖动，也不会把位置写回 config，避免"拖了不生效/下次又跑掉"）
         x, y = self.cfg.get("x"), self.cfg.get("y")
-        if x is None or y is None:
-            x, y = user32.GetSystemMetrics(0) - WIN_W - 40, 90
+        if x is None or y is None or not on_any_monitor(x, y):
+            x, y = default_pos()
 
         self.hwnd = user32.CreateWindowExW(ex, CLS_NAME, "LDCoord", WS_POPUP,
                                            int(x), int(y), WIN_W, WIN_H,
@@ -473,58 +404,25 @@ class Overlay(object):
         self.f_small = gdi32.CreateFontW(-13, 0, 0, 0, 400, 0, 0, 0, 134, 0, 0, 5, 0, "Microsoft YaHei UI")
         self.f_title = gdi32.CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, 134, 0, 0, 5, 0, "Microsoft YaHei UI")
 
-        self.cur_hand = user32.LoadCursorW(None, IDC_SIZEALL)
-
+        user32.RegisterHotKey(self.hwnd, HK_COPY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_C)
+        user32.RegisterHotKey(self.hwnd, HK_THROUGH, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9)
         user32.ShowWindow(self.hwnd, SW_SHOWNA)
-        self.apply_hotkeys()
         user32.SetTimer(self.hwnd, 1, TICK_MS, None)
 
-    # ---------- 热键 / 配置 ----------
-    def apply_hotkeys(self):
-        """按 cfg 注册两个热键；哪个没注册上就记在 hotkey_err 里，并在界面提示"""
-        self.hotkey_err = {
-            "复制": register_hotkey(self.hwnd, HK_COPY, self.cfg.get("hotkey_copy")),
-            "穿透": register_hotkey(self.hwnd, HK_THROUGH, self.cfg.get("hotkey_click_through")),
-        }
-        bad = [k for k, v in self.hotkey_err.items() if v]
-        if bad:
-            self.flash("热键%s不可用：%s" % (bad[0], self.hotkey_err[bad[0]]))
+    # ---------- 位置 / 穿透 ----------
+    def move_top_right(self):
+        """回到光标所在屏幕的右上角（多显示器时不跳到主屏去）"""
+        x, y = default_pos()
+        user32.SetWindowPos(self.hwnd, -1, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010)
 
-    def sync_click_through(self):
-        """把窗口的穿透样式对齐到 cfg"""
-        want = bool(self.cfg.get("click_through"))
+    def toggle_through(self):
+        st = not bool(self.cfg.get("click_through"))
+        self.cfg["click_through"] = st
+        save_cfg(self.cfg)
         ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
-        if bool(ex & WS_EX_TRANSPARENT) != want:
-            ex = (ex | WS_EX_TRANSPARENT) if want else (ex & ~WS_EX_TRANSPARENT)
-            user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex)
-
-    def edit_config(self):
-        """打开 config.json 给用户改热键"""
-        if not os.path.exists(CFG_PATH):
-            save_cfg(self.cfg)
-        shell32.ShellExecuteW(None, "open", "notepad.exe", '"%s"' % CFG_PATH, None, 1)
-
-    def reload_cfg(self):
-        """请求重载配置（统一投递到窗口线程执行）
-
-        RegisterHotKey 要求窗口属于调用线程，从这里直接注册会拿到
-        1408 ERROR_WINDOW_OF_OTHER_THREAD；转成消息后不管谁调用都安全。
-        """
-        user32.PostMessageW(self.hwnd, MSG_RELOAD, 0, 0)
-
-    def _apply_reload(self):
-        """真正干活的部分，只在窗口线程跑：热键、穿透、分辨率、微调立刻生效"""
-        r = wt.RECT()
-        user32.GetWindowRect(self.hwnd, ctypes.byref(r))
-        new = load_cfg()
-        new["x"], new["y"] = r.left, r.top     # 重载不该把窗口挪回旧位置
-        self.cfg = new
-        self._res_cache.clear()
-        self._sig = None
-        self.apply_hotkeys()
-        self.sync_click_through()
-        if not self.flash_text:
-            self.flash("配置已重新加载")
+        ex = (ex | WS_EX_TRANSPARENT) if st else (ex & ~WS_EX_TRANSPARENT)
+        user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex)
+        self.flash("已开启鼠标穿透（Ctrl+Alt+F9 关闭）" if st else "已关闭鼠标穿透")
 
     # ---------- 换算 ----------
     def guest_size(self, root):
@@ -751,11 +649,9 @@ class Overlay(object):
         gdi32.TextOutW(hdc, 12, 72, hint, len(hint))
 
     def hint(self):
-        """底部小字：临时提示 > 拖动中 > 实时悬停 > 常规说明"""
+        """底部小字：临时提示 > 实时悬停 > 常规说明"""
         if self.flash_text:
             return self.flash_text, COL_OK
-        if self._dragging:
-            return "拖动中…松手即保存位置", COL_DIM
         if self.hover_text:
             return self.hover_text, COL_DIM
         if self.lock_payload or not self.cfg.get("lock_on_click", True):
@@ -775,56 +671,19 @@ class Overlay(object):
         ok = set_clipboard("%d,%d" % self.payload[3])
         self.flash("已复制到剪贴板" if ok else "剪贴板被别的程序占着")
 
-    def toggle_through(self):
-        self.cfg["click_through"] = not bool(self.cfg.get("click_through"))
-        save_cfg(self.cfg)
-        self.sync_click_through()
-        self.flash("已开启鼠标穿透（%s 关闭）" % (self.cfg.get("hotkey_click_through") or "热键")
-                   if self.cfg["click_through"] else "已关闭鼠标穿透")
-
-    def remember_pos(self):
-        r = wt.RECT()
-        user32.GetWindowRect(self.hwnd, ctypes.byref(r))
-        self.cfg["x"], self.cfg["y"] = r.left, r.top
-        save_cfg(self.cfg)
-
     def clear_lock(self):
         self.lock_payload = None
         self.flash("已取消锁定")
         self.refresh()
 
-    def move_top_right(self):
-        """回到当前屏幕工作区的右上角（多显示器时不要跳到主屏去）"""
-        pt = wt.POINT()
-        user32.GetCursorPos(ctypes.byref(pt))
-        mi = MONITORINFO()
-        mi.cbSize = ctypes.sizeof(mi)
-        hmon = user32.MonitorFromPoint(pt, 2)   # MONITOR_DEFAULTTONEAREST
-        if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
-            right, top = mi.rcWork.right, mi.rcWork.top
-        else:
-            right, top = user32.GetSystemMetrics(0), 0
-        user32.SetWindowPos(self.hwnd, -1, right - WIN_W - 24, top + 24,
-                            0, 0, 0x0001 | 0x0004 | 0x0010)
-        self.remember_pos()
-
     def menu_items(self):
         """右键菜单的 (命令 id, 文字)；id 0 表示分隔线。单独抽出来便于测试"""
-        hk_copy = self.cfg.get("hotkey_copy") or "?"
-        hk_th = self.cfg.get("hotkey_click_through") or "?"
-        copy_item = ("复制坐标（%s）" % hk_copy if not self.hotkey_err.get("复制")
-                     else "复制坐标（热键不可用）")
-        th_item = "取消鼠标穿透" if self.cfg.get("click_through") else "鼠标穿透"
-        th_item += "（%s）" % hk_th if not self.hotkey_err.get("穿透") else "（热键不可用）"
         return [
-            (1, copy_item),
+            (1, "复制坐标"),
             (5, "取消锁定（回到实时）"),
             (0, None),
-            (2, th_item),
+            (2, "取消鼠标穿透" if self.cfg.get("click_through") else "鼠标穿透"),
             (3, "回到右上角"),
-            (0, None),
-            (6, "编辑 config.json（改热键）"),
-            (7, "重新加载配置"),
             (0, None),
             (4, "退出"),
         ]
@@ -847,14 +706,9 @@ class Overlay(object):
         elif cmd == 3:
             self.move_top_right()
         elif cmd == 4:
-            self.remember_pos()
             user32.DestroyWindow(self.hwnd)
         elif cmd == 5:
             self.clear_lock()
-        elif cmd == 6:
-            self.edit_config()
-        elif cmd == 7:
-            self.reload_cfg()
 
     # ---------- 消息 ----------
     def _wndproc(self, hwnd, msg, wp, lp):
@@ -874,61 +728,17 @@ class Overlay(object):
             else:
                 self.tick()
             return 0
-        if msg == 0x0201:  # WM_LBUTTONDOWN
-            self.drag_start = wt.POINT()
-            user32.GetCursorPos(ctypes.byref(self.drag_start))
-            r = wt.RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(r))
-            self.drag_origin = (r.left, r.top)
-            self.moved = False
-            self._dragging = False
-            user32.SetCapture(hwnd)
-            user32.SetCursor(self.cur_hand)   # 一按下就变四向箭头，明确告诉用户"这里能拖"
-            return 0
-        if msg == 0x0200 and self.drag_start is not None:  # WM_MOUSEMOVE
-            pt = wt.POINT()
-            user32.GetCursorPos(ctypes.byref(pt))
-            dx, dy = pt.x - self.drag_start.x, pt.y - self.drag_start.y
-            if not self._dragging and (abs(dx) > DRAG_SLOP or abs(dy) > DRAG_SLOP):
-                self._dragging = self.moved = True
-            if self._dragging:
-                user32.SetWindowPos(hwnd, -1, self.drag_origin[0] + dx, self.drag_origin[1] + dy,
-                                    0, 0, 0x0001 | 0x0004 | 0x0010)
-                user32.InvalidateRect(hwnd, None, False)   # 让"拖动中…"立即显示
-            return 0
-        if msg == 0x0020:  # WM_SETCURSOR：拖动过程中保持四向箭头
-            if self._dragging:
-                user32.SetCursor(self.cur_hand)
-                return 1
-            return 0
-        if msg == 0x0202:  # WM_LBUTTONUP
-            was_drag = self._dragging
-            self.drag_start = None
-            self._dragging = False
-            self.moved = False
-            user32.ReleaseCapture()
-            user32.SetCursor(user32.LoadCursorW(None, IDC_ARROW))
-            if was_drag:
-                self.remember_pos()
-                self.flash("位置已保存")
-            else:
-                self.do_copy()
-            return 0
-        if msg == 0x0215:  # WM_CAPTURECHANGED：捕获被别的窗口抢走时收尾，别留下半截拖动状态
-            self.drag_start = None
-            self._dragging = False
+        if msg == 0x0202:  # WM_LBUTTONUP：单击悬浮窗 = 复制
+            self.do_copy()
             return 0
         if msg == 0x0205:  # WM_RBUTTONUP
             self.menu()
             return 0
-        if msg == 0x0312 and wp == HK_COPY:      # WM_HOTKEY：复制
+        if msg == 0x0312 and wp == HK_COPY:      # WM_HOTKEY：Ctrl+Alt+C 复制
             self.do_copy()
             return 0
-        if msg == 0x0312 and wp == HK_THROUGH:   # WM_HOTKEY：切换穿透
+        if msg == 0x0312 and wp == HK_THROUGH:   # WM_HOTKEY：Ctrl+Alt+F9 切换穿透
             self.toggle_through()
-            return 0
-        if msg == MSG_RELOAD:   # 「重新加载配置」
-            self._apply_reload()
             return 0
         if msg == 0x0084:  # WM_NCHITTEST
             return 1

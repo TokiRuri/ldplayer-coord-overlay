@@ -1,6 +1,6 @@
 {
-  "x": 1600,
-  "y": 100,
+  "x": null,
+  "y": null,
   "click_through": false,
   "dx": 0,
   "dy": 0,
@@ -11,7 +11,5 @@
   "guest_w": 1280,
   "guest_h": 720,
   "lock_on_click": true,
-  "auto_copy": false,
-  "hotkey_copy": "Ctrl+Alt+C",
-  "hotkey_click_through": "Ctrl+Alt+F9"
+  "auto_copy": false
 }
