@@ -3,10 +3,16 @@
 LDCoord —— 雷电模拟器坐标悬浮窗（纯 Win32 + ctypes，无需任何第三方库）
 
 用法：鼠标移到雷电模拟器窗口的画面上，悬浮窗实时显示模拟器内坐标（默认 1280x720）。
-  · 左键单击悬浮窗 = 复制 "x,y" 到剪贴板
+  · 在画面上单击 = 锁定这一个点的坐标（之后鼠标怎么移动，读数都不再变）
+  · 左键单击悬浮窗 = 复制锁定的 "x,y" 到剪贴板
+  · Ctrl+Alt+C = 复制（鼠标穿透时也能用）
   · 按住拖动 = 移动悬浮窗位置（位置会记住）
-  · 右键 = 菜单（鼠标穿透 / 回右上角 / 退出）
+  · 右键 = 菜单（复制 / 取消锁定 / 鼠标穿透 / 回右上角 / 退出）
   · Ctrl+Alt+F9 = 切换鼠标穿透（穿透后只能用这个热键恢复）
+
+为什么要"锁定"：读取和操作抢同一个鼠标指针。原来实时跟随，你想复制就得把鼠标
+移向悬浮窗，而移动路上读数已经变成边缘坐标了，复制到的是另一个点。改成单击即
+锁定之后，复制的是你按下左键那一刻的点，中途不管怎么移动都不影响。
 
 同目录 config.json 会自动生成，坐标有固定偏差时可微调 dx / dy。
 """
@@ -96,6 +102,8 @@ user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
 user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
 user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 user32.PostQuitMessage.argtypes = [ctypes.c_int]
@@ -172,7 +180,10 @@ GWL_EXSTYLE = -20
 SRCCOPY = 0x00CC0020
 TRANSPARENT_BK = 1
 VK_F9 = 0x78
+VK_C = 0x43
+VK_LBUTTON = 0x01
 MOD_ALT, MOD_CONTROL = 0x0001, 0x0002
+TICK_MS = 20          # 刷新周期：也是"点下左键 → 锁定"的最大延迟
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, "config.json")
@@ -190,6 +201,8 @@ DEFAULT_CFG = {
     "auto_resolution": True, # 从 vms\config 自动识别分辨率
     "guest_w": 1280,
     "guest_h": 720,
+    "lock_on_click": True,   # 在画面上单击即锁定该点坐标（关闭则退回纯实时跟随）
+    "auto_copy": False,      # 锁定后顺便复制到剪贴板（穿透模式下尤其有用）
 }
 
 
@@ -311,7 +324,12 @@ class Overlay(object):
         self.drag_origin = None
         self.moved = False
         self.payload = ("把鼠标移到模拟器窗口上", "--", "--", None)
-        self.copy_flash = False
+        self.lock_payload = None    # 单击锁定的坐标：(标题, X, Y, (x, y))
+        self.cur_hit = None         # 本帧鼠标在画面上的坐标：(标题, x, y)
+        self.hover_text = None      # 悬停小字："悬停 640,359"
+        self.flash_text = None      # 底部临时提示（已复制 / 已锁定）
+        self._lbtn_down = False
+        self._sig = None
         self._res_cache = {}
         self.last_live = None
 
@@ -348,8 +366,9 @@ class Overlay(object):
         self.f_title = gdi32.CreateFontW(-13, 0, 0, 0, 600, 0, 0, 0, 134, 0, 0, 5, 0, "Microsoft YaHei UI")
 
         user32.RegisterHotKey(self.hwnd, 1, MOD_CONTROL | MOD_ALT, VK_F9)
+        user32.RegisterHotKey(self.hwnd, 2, MOD_CONTROL | MOD_ALT, VK_C)
         user32.ShowWindow(self.hwnd, SW_SHOWNA)
-        user32.SetTimer(self.hwnd, 1, 40, None)
+        user32.SetTimer(self.hwnd, 1, TICK_MS, None)
 
     # ---------- 换算 ----------
     def guest_size(self, root):
@@ -398,20 +417,15 @@ class Overlay(object):
         self._res_cache[title] = (out, time.time())
         return out
 
-    def compute(self):
-        pt = wt.POINT()
-        user32.GetCursorPos(ctypes.byref(pt))
-        root = user32.GetAncestor(user32.WindowFromPoint(pt), 2)
-        if root == self.hwnd:
-            return self.payload  # 鼠标在自己身上，保持上一次读数
+    def guest_at(self, px, py):
+        """把屏幕点 (px, py) 换算成模拟器内坐标。
 
-        if not is_ld_window(root):
-            # 刚离开画面时保留上次读数一小段时间：否则鼠标从画面挪到悬浮窗的路上
-            # 一旦经过桌面，读数就被清空，左键复制就变成空操作了。
-            live = self.last_live
-            if live and time.time() - live[3] < self.STALE_SEC:
-                return (live[0] + "  (已离开)", str(live[1]), str(live[2]), (live[1], live[2]))
-            return ("把鼠标移到模拟器窗口上", "--", "--", None)
+        返回 (标题, 画面宽, 画面高, 是否来自配置, x, y, 是否在画面内)；
+        鼠标不在雷电窗口上时返回 None。窗口工具栏、黑边、桌面都算"不在画面内"。
+        """
+        root = user32.GetAncestor(user32.WindowFromPoint(wt.POINT(px, py)), 2)
+        if not root or root == self.hwnd or not is_ld_window(root):
+            return None
 
         wr = wt.RECT()
         user32.GetWindowRect(root, ctypes.byref(wr))
@@ -436,24 +450,84 @@ class Overlay(object):
 
         x0 = wr.left + (Ww - gw * scale) / 2.0
         y0 = wr.top + TOOLBAR + (Wh - TOOLBAR - gh * scale) / 2.0
-        gx = (pt.x - x0) / scale + float(self.cfg.get("dx") or 0)
-        gy = (pt.y - y0) / scale + float(self.cfg.get("dy") or 0)
+        gx = (px - x0) / scale + float(self.cfg.get("dx") or 0)
+        gy = (py - y0) / scale + float(self.cfg.get("dy") or 0)
 
         if DEBUG:
             with open(LOG_PATH, "a", encoding="utf-8") as f:
                 f.write("cur=%d,%d win=%s box=%s scale=%.4f x0=%.1f y0=%.1f gx=%.1f gy=%.1f\n"
-                        % (pt.x, pt.y, root, (wr.left, wr.top, Ww, Wh), scale, x0, y0, gx, gy))
+                        % (px, py, root, (wr.left, wr.top, Ww, Wh), scale, x0, y0, gx, gy))
 
         name = wnd_title(root)[:10] or "雷电模拟器"
+        label = name + ("  %d×%d" % (gw, gh) if exact else "  %d×%d?" % (gw, gh))
         if not (0 <= gx < gw and 0 <= gy < gh):
-            return (name + "  画面外", "--", "--", None)
+            return (label, gw, gh, exact, 0, 0, False)
 
         # 边界钳位：鼠标停在最右一列时 gx 可能是 1279.6，round 成 1280 就越界了
         ix = min(gw - 1, max(0, int(round(gx))))
         iy = min(gh - 1, max(0, int(round(gy))))
-        label = name + ("  %d×%d" % (gw, gh) if exact else "  %d×%d?" % (gw, gh))
-        self.last_live = (name, ix, iy, time.time())
-        return (label, str(ix), str(iy), (ix, iy))
+        return (label, gw, gh, exact, ix, iy, True)
+
+    def compute(self):
+        """每帧算一次要显示的内容，顺序：锁定值 > 实时悬停 > 刚离开的残留 > 空"""
+        pt = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        g = self.guest_at(pt.x, pt.y)
+
+        self.cur_hit = None
+        self.hover_text = None
+        if g and g[6]:
+            self.cur_hit = (g[0], g[4], g[5])
+            self.hover_text = "悬停 %d,%d" % (g[4], g[5])
+            self.last_live = (g[0], g[4], g[5], time.time())
+
+        if self.lock_payload:
+            # 已经锁定了：大号数字就是锁定值，鼠标再怎么动都不变（悬停值放在小字里）
+            return self.lock_payload
+
+        if self.cur_hit:
+            return (self.cur_hit[0], str(self.cur_hit[1]), str(self.cur_hit[2]),
+                    (self.cur_hit[1], self.cur_hit[2]))
+
+        # 刚离开画面时保留上次读数一小段时间：否则鼠标从画面挪到悬浮窗的路上
+        # 一旦经过桌面，读数就被清空，左键复制就变成空操作了。
+        live = self.last_live
+        if live and time.time() - live[3] < self.STALE_SEC:
+            return (live[0] + "  (已离开)", str(live[1]), str(live[2]), (live[1], live[2]))
+
+        if g:
+            return (g[0] + "  画面外", "--", "--", None)
+        return ("把鼠标移到模拟器窗口上", "--", "--", None)
+
+    def latch(self, label, x, y):
+        """锁定一个点：之后鼠标去哪都不影响读数"""
+        same = bool(self.lock_payload) and self.lock_payload[3] == (x, y)
+        self.lock_payload = (label + "  ·锁定", str(x), str(y), (x, y))
+        self.payload = self.lock_payload          # 立刻上屏，不等下一帧
+        self.last_live = (label, x, y, time.time())
+        if same:
+            return                                # 同一个点反复点击，不要一直闪提示
+        if self.cfg.get("auto_copy"):
+            set_clipboard("%d,%d" % (x, y))
+            self.flash("已锁定并复制 %d,%d" % (x, y))
+        else:
+            self.flash("已锁定 %d,%d" % (x, y))
+
+    def check_click(self):
+        """左键一按下就锁存当前悬停点。
+
+        用 GetAsyncKeyState 轮询而不是装全局鼠标钩子：不挂钩子就不碰任何进程的输入
+        链路，也不会被杀软/反作弊盯上；0x0001 位表示"上次查询之后按下过"，
+        所以即使按下与抬起都落在两次轮询之间（极快的一点）也不会漏。
+        """
+        if not self.cfg.get("lock_on_click", True):
+            return
+        st = user32.GetAsyncKeyState(VK_LBUTTON) & 0xFFFF
+        down = bool(st & 0x8000)
+        pressed = bool(st & 0x0001) or (down and not self._lbtn_down)
+        self._lbtn_down = down
+        if pressed and self.cur_hit:
+            self.latch(*self.cur_hit)
 
     def refresh(self):
         try:
@@ -461,9 +535,18 @@ class Overlay(object):
         except Exception:
             # 换算失败不该让整个悬浮窗崩掉（比如实例配置正好在被写入）
             return
-        if p != self.payload:
+        sig = (p, self.hover_text, self.flash_text)
+        if sig != self._sig:
+            self._sig = sig
             self.payload = p
             user32.InvalidateRect(self.hwnd, None, True)
+
+    def tick(self):
+        self.refresh()
+        try:
+            self.check_click()
+        except Exception:
+            pass
 
     # ---------- 绘制 ----------
     def fit_label(self, hdc, label, max_w):
@@ -506,18 +589,33 @@ class Overlay(object):
         gdi32.TextOutW(hdc, 116, 28, "Y", 1)
         gdi32.TextOutW(hdc, 138, 28, ys, len(ys))
 
-        hint = "已复制到剪贴板" if self.copy_flash else "左键复制 · 右键菜单"
+        hint, color = self.hint()
         gdi32.SelectObject(hdc, self.f_small)
-        gdi32.SetTextColor(hdc, COL_OK if self.copy_flash else COL_HINT)
+        gdi32.SetTextColor(hdc, color)
         gdi32.TextOutW(hdc, 12, 72, hint, len(hint))
 
+    def hint(self):
+        """底部小字：临时提示 > 实时悬停 > 常规说明"""
+        if self.flash_text:
+            return self.flash_text, COL_OK
+        if self.hover_text:
+            return self.hover_text, COL_DIM
+        if self.lock_payload or not self.cfg.get("lock_on_click", True):
+            return "左键复制 · 右键菜单", COL_HINT
+        return "在画面上单击 · 锁定坐标", COL_HINT
+
     # ---------- 行为 ----------
+    def flash(self, text):
+        self.flash_text = text
+        user32.SetTimer(self.hwnd, 2, 900, None)
+        user32.InvalidateRect(self.hwnd, None, False)
+
     def do_copy(self):
         if self.payload[3]:
             set_clipboard("%d,%d" % self.payload[3])
-            self.copy_flash = True
-            user32.SetTimer(self.hwnd, 2, 900, None)
-            user32.InvalidateRect(self.hwnd, None, False)
+            self.flash("已复制到剪贴板")
+        else:
+            self.flash("还没有坐标，先移到画面上")
 
     def toggle_through(self):
         st = not bool(self.cfg.get("click_through"))
@@ -533,9 +631,15 @@ class Overlay(object):
         self.cfg["x"], self.cfg["y"] = r.left, r.top
         save_cfg(self.cfg)
 
+    def clear_lock(self):
+        self.lock_payload = None
+        self.flash("已取消锁定")
+        self.refresh()
+
     def menu(self):
         h = user32.CreatePopupMenu()
         user32.AppendMenuW(h, 0x0000, 1, "复制坐标")
+        user32.AppendMenuW(h, 0x0000, 5, "取消锁定（回到实时）")
         user32.AppendMenuW(h, 0x0000, 2, "取消鼠标穿透" if self.cfg.get("click_through") else "鼠标穿透")
         user32.AppendMenuW(h, 0x0000, 3, "回到右上角")
         user32.AppendMenuW(h, 0x0800, 0, None)
@@ -555,6 +659,8 @@ class Overlay(object):
         elif cmd == 4:
             self.remember_pos()
             user32.DestroyWindow(self.hwnd)
+        elif cmd == 5:
+            self.clear_lock()
 
     # ---------- 消息 ----------
     def _wndproc(self, hwnd, msg, wp, lp):
@@ -569,10 +675,10 @@ class Overlay(object):
         if msg == 0x0113:  # WM_TIMER
             if wp == 2:
                 user32.KillTimer(hwnd, 2)
-                self.copy_flash = False
+                self.flash_text = None
                 user32.InvalidateRect(hwnd, None, False)
             else:
-                self.refresh()
+                self.tick()
             return 0
         if msg == 0x0201:  # WM_LBUTTONDOWN
             self.drag_start = wt.POINT()
@@ -602,8 +708,11 @@ class Overlay(object):
         if msg == 0x0205:  # WM_RBUTTONUP
             self.menu()
             return 0
-        if msg == 0x0312 and wp == 1:  # WM_HOTKEY
+        if msg == 0x0312 and wp == 1:  # WM_HOTKEY：Ctrl+Alt+F9 穿透
             self.toggle_through()
+            return 0
+        if msg == 0x0312 and wp == 2:  # WM_HOTKEY：Ctrl+Alt+C 复制
+            self.do_copy()
             return 0
         if msg == 0x0084:  # WM_NCHITTEST
             return 1

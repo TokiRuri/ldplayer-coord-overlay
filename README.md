@@ -6,8 +6,8 @@
 [![Dependencies](https://img.shields.io/badge/Dependencies-none-brightgreen)](#)
 [![Stars](https://img.shields.io/github/stars/TokiRuri/ldplayer-coord-overlay?color=yellow)](https://github.com/TokiRuri/ldplayer-coord-overlay/stargazers)
 
-> 把鼠标放到雷电模拟器画面上，直接显示**模拟器内坐标**的小悬浮窗。
-> A tiny always-on-top overlay that shows **in-emulator (guest) coordinates** while your mouse hovers over an LDPlayer window.
+> 把鼠标放到雷电模拟器画面上，**点一下就是那个点的坐标**，显示在始终置顶的小悬浮窗里。
+> A tiny always-on-top overlay that reports **in-emulator (guest) coordinates** for the point you click in an LDPlayer window.
 
 ![preview](preview.png)
 
@@ -17,12 +17,14 @@
 
 ## 特性
 
+- **点一下，坐标就定住**：鼠标在画面上按下左键的瞬间把坐标锁住，之后鼠标怎么移动、什么时候去点悬浮窗复制，读到的都是同一个点（不再出现「移过去就变成边缘坐标」）
+- **悬停也有实时值**：底部小字始终显示鼠标当前指哪儿，用来微调、瞄准
 - **直接给模拟器坐标**，不用自己减掉 52px 的窗口工具栏，也不用心算缩放比例
 - **多开友好**：按窗口标题去匹配 `vms\config\leidianN.config`，自动读该实例的分辨率，改分辨率后 2 秒内自动跟上
 - **任意分辨率**：960×540 到 2560×1440、16:9 与 4:3 均已实测（见下文对照表）
 - **支持放大与全屏**：窗口被拉大时按比例换算，并考虑两侧黑边
 - **左键复制** `x,y` 到剪贴板，**拖动**移动窗口并记住位置，**右键**菜单可退出
-- **Ctrl+Alt+F9** 切换鼠标穿透（穿透后点不到它，只能用这个热键切回来）
+- **Ctrl+Alt+C** 复制、**Ctrl+Alt+F9** 切换鼠标穿透（穿透后点不到它，只能用热键操作）
 - **单文件、零第三方依赖**：只用 Python 标准库 `ctypes` 调 Win32，不需要 pywin32 / AutoHotkey / .NET
 
 ## 快速开始
@@ -32,6 +34,7 @@
 1. 安装 [Python 3.8+](https://www.python.org/downloads/windows/)（安装时勾选 *Add Python to PATH*）
 2. 双击 `start.bat`
 3. 把鼠标移到雷电模拟器的游戏画面上，右上角小窗就会跟着跳数字
+4. 在想要的那个点上**点一下左键**，数字就定住了；再去点悬浮窗，复制到的就是这个点
 
 只想手动跑：`pythonw ldcoord_overlay.py`
 
@@ -39,12 +42,25 @@
 
 | 操作 | 效果 |
 |---|---|
-| 鼠标移到模拟器画面上 | 实时显示 X / Y |
-| 鼠标离开画面 8 秒内 | 保留上次读数并标注「(已离开)」，仍可点悬浮窗复制 |
-| 左键单击悬浮窗 | 复制 `x,y` 到剪贴板（变绿提示「已复制」） |
+| 鼠标移到模拟器画面上 | 底部小字实时显示悬停位置 |
+| 在画面上单击左键 | **锁定该点**，大号数字不再随鼠标变化（标题出现「·锁定」） |
+| 左键单击悬浮窗 | 复制锁定的 `x,y` 到剪贴板（变绿提示「已复制」） |
+| `Ctrl+Alt+C` | 同上，鼠标穿透时也能用 |
 | 按住拖动 | 移动悬浮窗，位置自动保存 |
-| 右键 | 复制坐标 / 鼠标穿透 / 回到右上角 / 退出 |
+| 右键 | 复制坐标 / 取消锁定（回到实时） / 鼠标穿透 / 回到右上角 / 退出 |
 | `Ctrl+Alt+F9` | 切换鼠标穿透 |
+
+## 为什么要「锁定」而不是实时跟随
+
+因为读坐标和移动鼠标抢的是同一个指针。实时跟随时，你想复制就必然要把鼠标移向悬浮窗，而离开画面那一刻读数正好被路径上的边缘坐标（1279,719 之类）覆盖——复制到的是另一个点。
+
+v1.2 起改成单击锁存：
+
+- 鼠标在画面上按下左键的瞬间记下该点（`GetAsyncKeyState` 轮询，**不装全局钩子、不注入任何进程**）
+- 之后无论鼠标移动到哪儿、隔多久，大号数字都是那个点，复制到的也是它
+- 悬停位置放在底部小字里，瞄准时仍然有实时反馈
+- 连点同一个位置不会反复弹提示；点悬浮窗本身不会被误锁
+
 
 ## 坐标是怎么算准的
 
@@ -93,7 +109,9 @@ y_guest = (mouse_y - y0) / scale + dy
   "toolbar": 52,           // 顶部工具栏高度（含 1px 边框）
   "auto_resolution": true, // 从 vms\config 读实例分辨率；false 时用下面两个值
   "guest_w": 1280,
-  "guest_h": 720
+  "guest_h": 720,
+  "lock_on_click": true,   // 画面上单击即锁定；false = 退回纯实时跟随（v1.1 行为）
+  "auto_copy": false       // 锁定时顺便复制到剪贴板（穿透模式下尤其省事）
 }
 ```
 
@@ -106,7 +124,7 @@ y_guest = (mouse_y - y0) / scale + dy
 - 只识别雷电（`dnplayer.exe` / `dnmultiplayer.exe`）。换别的模拟器需要改 `is_ld_window()`
 - 窗口被**非等比**拉伸时坐标会偏（雷电本身不允许这样拉）
 - 已做 per-monitor DPI aware，多屏不同缩放比下是物理像素
-- 只读取鼠标位置，不注入进程、不修改模拟器、不联网
+- 只读取鼠标位置与左键状态，不装全局输入钩子、不注入进程、不修改模拟器、不联网
 
 ## FAQ
 
@@ -117,6 +135,10 @@ y_guest = (mouse_y - y0) / scale + dy
 **Q：为什么不直接读 `adb shell wm size`？**
 
 能读，但那只告诉你分辨率，不告诉你**鼠标此刻在窗口的哪个像素上**。这个工具做的是窗口坐标 → 模拟器坐标的映射，两者互补。
+
+**Q：为什么点一下才定住，不能一直跟着鼠标变？**
+
+因为读坐标和移动鼠标抢同一个指针——要复制就得把鼠标移向悬浮窗，移动途中读数必然变化，复制到的就不是你想要的那个点了。所以 v1.2 起改成「单击锁存 + 悬停小字」：大号数字是被锁住的点，底部小字显示鼠标实时位置。不习惯的话把 `config.json` 里的 `lock_on_click` 改成 `false`，就回到 v1.1 的实时跟随。
 
 ## License
 
@@ -132,17 +154,22 @@ A zero-dependency Windows overlay that reports **in-emulator (guest) pixel coord
 
 **Highlights**
 
+- **Click to pin**: the coordinates are captured the moment you press the left button on the game area, so walking the mouse over to the overlay no longer changes what you copy
+- Hover position is still shown live in the small line at the bottom
 - Shows guest coordinates directly — no manual toolbar-height subtraction
 - Multi-instance aware: resolves resolution from `vms\config\leidianN.config` by window title
 - Handles resized / fullscreen windows (proportional scale + letterboxing)
-- Left-click copies `x,y`, drag to move (position persisted), `Ctrl+Alt+F9` toggles click-through
+- Left-click copies `x,y`, drag to move (position persisted), `Ctrl+Alt+C` copies, `Ctrl+Alt+F9` toggles click-through
 - Single file, standard library only (`ctypes` + Win32), no pywin32 / AHK / .NET
+
+**Why pin instead of follow?** Reading a coordinate and moving the mouse fight over the same pointer: to copy you must move to the overlay, and on the way the reading turns into whatever edge pixel you crossed. From v1.2 the left button pins the point (polled via `GetAsyncKeyState` — no global hook, nothing injected into any process); the live hover value moves to the small bottom line. Set `lock_on_click` to `false` in `config.json` to get the old v1.1 behaviour back.
 
 **Quick start**
 
 1. Install Python 3.8+ and enable *Add Python to PATH*
 2. Run `start.bat`
 3. Hover the mouse over the emulator's game area
+4. Click the point you want — the numbers stop moving; click the overlay to copy that point
 
 **Calibration** was derived empirically, not guessed: capture the window with `PrintWindow(PW_RENDERFULLCONTENT)`, capture the guest with `adb exec-out screencap`, then grid-search `(scale, x0, y0)` over sampled pixels to minimise mean colour difference.
 

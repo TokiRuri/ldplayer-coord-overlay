@@ -9,5 +9,7 @@
   "scale": null,
   "auto_resolution": true,
   "guest_w": 1280,
-  "guest_h": 720
+  "guest_h": 720,
+  "lock_on_click": true,
+  "auto_copy": false
 }
