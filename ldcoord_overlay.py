@@ -16,12 +16,15 @@ LDCoord —— 雷电模拟器坐标悬浮窗（纯 Win32 + ctypes，无需任�
 移向悬浮窗，而移动路上读数已经变成边缘坐标了，复制到的是另一个点。改成单击即
 锁定之后，复制的是你按下左键那一刻的点，中途不管怎么移动都不影响。
 
-同目录 config.json 会自动生成，坐标有固定偏差时可微调 dx / dy。
+同目录 config.json 会自动生成，坐标有固定偏差时可微调 dx / dy。万一写坏了
+（比如照着 README 抄进了注释），启动时会备份成 config.json.bad 并停止写盘，
+不会拿默认值把你的设置盖掉。
 """
 import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import shutil
 import threading
 import time
 
@@ -190,6 +193,7 @@ COL_Y = 0x0050C8FF     # 偏橙
 COL_DIM = 0x00A3A3A9
 COL_HINT = 0x007A7A82
 COL_OK = 0x0090E0B0
+COL_WARN = 0x00609AF0     # 暖橙色：配置/热键出问题时的警示
 
 WS_POPUP = 0x80000000
 WS_EX_TOPMOST, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x8, 0x80, 0x80000, 0x20
@@ -199,7 +203,6 @@ SRCCOPY = 0x00CC0020
 TRANSPARENT_BK = 1
 VK_LBUTTON = 0x01
 VK_F9 = 0x78
-VK_C = 0x43
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
 HK_THROUGH = 2        # RegisterHotKey 的热键编号
 MSG_PRESS = 0x8002    # 自定义消息（WM_APP+2）：按键线程通知"左键按下了，坐标是这两个"
@@ -229,17 +232,40 @@ DEFAULT_CFG = {
 }
 
 
+CFG_KEYS = tuple(DEFAULT_CFG)
+CFG_BAD_PATH = CFG_PATH + ".bad"
+_LOAD_ERROR = None      # 上次 load_cfg 失败的原因；非 None 时一律不写盘
+
+
 def load_cfg():
+    """读 config.json。
+
+    写坏了（多一个逗号、抄了带注释的示例）不能就这么退默认值：那样下一次
+    save_cfg 会把用户的设置整份盖掉。所以先把原文件备份成 config.json.bad，
+    并置 _LOAD_ERROR 让后续写盘全部停手，界面上也会挂一条提示。
+    """
+    global _LOAD_ERROR
     cfg = dict(DEFAULT_CFG)
+    _LOAD_ERROR = None
     raw = {}
     try:
         with open(CFG_PATH, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        cfg.update(raw)
-    except Exception:
-        pass
+        if not isinstance(raw, dict):
+            raise ValueError("顶层要是一个 JSON 对象")
+    except FileNotFoundError:
+        raw = {}                      # 首次运行没有文件，属于正常情况
+    except Exception as e:
+        _LOAD_ERROR = "%s: %s" % (type(e).__name__, e)
+        try:
+            shutil.copyfile(CFG_PATH, CFG_BAD_PATH)
+        except Exception:
+            pass
+        return cfg
+    # 只接受认识的键：v1.3 删掉的热键项之类，不再跟着写回去
+    cfg.update({k: v for k, v in raw.items() if k in DEFAULT_CFG})
     # 兼容旧键名：早期 config.example.json 写的是 top_bar，代码读的是 toolbar
-    if isinstance(raw, dict) and raw.get("top_bar") and "toolbar" not in raw:
+    if raw.get("top_bar") and "toolbar" not in raw:
         try:
             cfg["toolbar"] = float(raw["top_bar"])
         except (TypeError, ValueError):
@@ -248,11 +274,22 @@ def load_cfg():
 
 
 def save_cfg(cfg):
+    """只写认识的键，且先写临时文件再原子替换（写一半断电也不会把配置留成空壳）"""
+    if _LOAD_ERROR:
+        return False                  # 手里的值本来是默认值，写回去等于毁掉用户的文件
+    data = {k: cfg.get(k, DEFAULT_CFG[k]) for k in CFG_KEYS}
+    tmp = CFG_PATH + ".tmp"
     try:
-        with open(CFG_PATH, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CFG_PATH)
+        return True
     except Exception:
-        pass
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
 
 
 # ---------------- 窗口位置 ----------------
@@ -350,14 +387,6 @@ def wnd_title(hwnd):
     return buf.value
 
 
-def client_box(hwnd):
-    cr = wt.RECT()
-    user32.GetClientRect(hwnd, ctypes.byref(cr))
-    pt = wt.POINT(0, 0)
-    user32.ClientToScreen(hwnd, ctypes.byref(pt))
-    return pt.x, pt.y, cr.right - cr.left, cr.bottom - cr.top
-
-
 def signed32(v):
     """WPARAM/LPARAM 是无符号传过来的，还原成有符号坐标（负坐标 = 副屏在左边）"""
     v &= 0xFFFFFFFF
@@ -446,10 +475,26 @@ class Overlay(object):
 
         self.cur_drag = user32.LoadCursorW(None, IDC_SIZEALL)   # 拖动时显示四向箭头
 
-        user32.RegisterHotKey(self.hwnd, HK_THROUGH, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9)
+        # 热键必须由窗口所属线程注册。抢不到（被别的程序占着，错误码 1409）不能当没发生：
+        # 穿透一开着就点不到窗口、也打不开菜单，只能去任务管理器杀进程。所以这里
+        # 直接放弃穿透状态，宁可这次不穿透，也不把人关在门外。
+        self.hotkey_ok = bool(user32.RegisterHotKey(
+            self.hwnd, HK_THROUGH, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F9))
+        self.cfg_warn = "配置有错 · 未写盘" if _LOAD_ERROR else None
+        self.hotkey_warn = None if self.hotkey_ok else "热键被占 · 穿透已禁用"
+        if not self.hotkey_ok and self.cfg.get("click_through"):
+            self.cfg["click_through"] = False
+            ex_off = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex_off & ~WS_EX_TRANSPARENT)
+
         user32.ShowWindow(self.hwnd, SW_SHOWNA)
         user32.SetTimer(self.hwnd, 1, TICK_MS, None)
         self.start_click_watcher()
+
+        if self.cfg_warn:
+            self.flash("配置有错 · 已备份 .bad")
+        elif self.hotkey_warn:
+            self.flash("F9 被占 · 穿透已禁用")
 
     # ---------- 位置 / 穿透 ----------
     def move_top_right(self):
@@ -459,12 +504,19 @@ class Overlay(object):
 
     def toggle_through(self):
         st = not bool(self.cfg.get("click_through"))
+        if st and not self.hotkey_ok:
+            # 热键没注册上就没有回来的路：一开穿透，菜单和窗口都点不到了
+            self.flash("热键被占 · 不开穿透")
+            return
         self.cfg["click_through"] = st
-        save_cfg(self.cfg)
+        saved = save_cfg(self.cfg)
         ex = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
         ex = (ex | WS_EX_TRANSPARENT) if st else (ex & ~WS_EX_TRANSPARENT)
         user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex)
-        self.flash("已开启鼠标穿透（Ctrl+Alt+F9 关闭）" if st else "已关闭鼠标穿透")
+        if st:
+            self.flash("已开穿透（F9 关闭）" if saved else "已开穿透（未存盘）")
+        else:
+            self.flash("已关穿透" if saved else "已关穿透（未存盘）")
 
     # ---------- 换算 ----------
     def guest_size(self, root):
@@ -703,11 +755,14 @@ class Overlay(object):
         gdi32.TextOutW(hdc, 12, 72, hint, len(hint))
 
     def hint(self):
-        """底部小字：拖动中 > 临时提示 > 实时悬停 > 常规说明"""
+        """底部小字：拖动中 > 临时提示 > 配置/热键警示 > 实时悬停 > 常规说明"""
         if self.dragging:
             return "拖动中…松手结束", COL_DIM
         if self.flash_text:
             return self.flash_text, COL_OK
+        warn = self.cfg_warn or self.hotkey_warn
+        if warn:
+            return warn, COL_WARN
         if self.hover_text:
             return self.hover_text, COL_DIM
         if self.lock_payload or not self.cfg.get("lock_on_click", True):
@@ -734,11 +789,17 @@ class Overlay(object):
 
     def menu_items(self):
         """右键菜单的 (命令 id, 文字)；id 0 表示分隔线。单独抽出来便于测试"""
+        if self.cfg.get("click_through"):
+            through = "取消鼠标穿透"
+        elif self.hotkey_ok:
+            through = "鼠标穿透"
+        else:
+            through = "鼠标穿透（热键被占，不可用）"
         return [
             (1, "复制坐标"),
             (5, "取消锁定（回到实时）"),
             (0, None),
-            (2, "取消鼠标穿透" if self.cfg.get("click_through") else "鼠标穿透"),
+            (2, through),
             (3, "回到右上角"),
             (0, None),
             (4, "退出"),

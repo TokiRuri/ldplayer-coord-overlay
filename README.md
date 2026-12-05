@@ -105,25 +105,44 @@ y_guest = (mouse_y - y0) / scale + dy
 
 ## 微调
 
-首次运行会在同目录自动生成 `config.json`：
+首次运行会在同目录自动生成 `config.json`，原样长这样（可以直接复制，**JSON 里不能写注释**）：
 
 ```json
 {
-  "x": null,               // 启动位置；null = 光标所在屏右上角。拖动不会改写这里
+  "x": null,
   "y": null,
   "click_through": false,
-  "dx": 0,                 // X 方向整体偏移（模拟器像素）
-  "dy": 0,                 // Y 方向整体偏移
-  "scale": null,           // 强制指定缩放比，null = 自动判断
-  "border": 1,             // 画面左边界距窗口左边的像素
-  "toolbar": 52,           // 顶部工具栏高度（含 1px 边框）
-  "auto_resolution": true, // 从 vms\config 读实例分辨率；false 时用下面两个值
+  "dx": 0,
+  "dy": 0,
+  "scale": null,
+  "border": 1,
+  "toolbar": 52,
+  "auto_resolution": true,
   "guest_w": 1280,
   "guest_h": 720,
-  "lock_on_click": true,   // 画面上单击即锁定；false = 退回纯实时跟随（v1.1 行为）
-  "auto_copy": false       // 锁定时顺便复制到剪贴板（穿透模式下尤其省事）
+  "lock_on_click": true,
+  "auto_copy": false
 }
 ```
+
+各字段含义：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `x` / `y` | `null` | 启动位置。`null` = 光标所在屏幕的右上角；拖动窗口**不会**改写这两个值 |
+| `click_through` | `false` | 鼠标穿透状态。也可以在右键菜单或 `Ctrl+Alt+F9` 里切（这两条路会写盘） |
+| `dx` / `dy` | `0` | 读数整体偏移，单位是模拟器像素，用于个别版本差一两像素的情况 |
+| `scale` | `null` | 强制缩放比；`null` = 自动按窗口尺寸算 |
+| `border` | `1` | 画面左边界距窗口左边的像素 |
+| `toolbar` | `52` | 顶部工具栏高度（含 1px 边框） |
+| `auto_resolution` | `true` | 从 `vms\config` 读这个实例的分辨率；`false` 时用下面两个值 |
+| `guest_w` / `guest_h` | `1280` / `720` | 兜底分辨率 |
+| `lock_on_click` | `true` | 画面上单击即锁定该点；`false` = 退回纯实时跟随（v1.1 行为） |
+| `auto_copy` | `false` | 锁定时顺便复制到剪贴板（穿透模式下省一次点击） |
+
+改坏了不会出事：JSON 语法错（多一个逗号、抄进了 `//` 注释）时，启动会把原文件备份成 `config.json.bad`，底部显示「配置有错 · 未写盘」，并且**本次运行完全不写盘**——你的设置不会被默认值悄悄盖掉。改好之后重启即可恢复。
+
+同理，如果 `Ctrl+Alt+F9` 被别的软件先占了（比如某些录屏、输入法），启动时会显示「热键被占 · 穿透已禁用」：这时穿透会被强制关掉，右键菜单里那一项也会标成不可用，因为一旦开启就再也点不到窗口。想用穿透就先腾出这个热键。
 
 排查：设置环境变量 `LDCOORD_DEBUG=1` 再启动，会生成 `debug.log`，记录每次刷新时的鼠标位置、窗口矩形、缩放比和换算结果（每次启动会清空）。
 
@@ -136,6 +155,7 @@ y_guest = (mouse_y - y0) / scale + dy
 - 已做 per-monitor DPI aware，多屏不同缩放比下是物理像素
 - 左键用 4ms 轮询检测（不装钩子），实测按下与抬起间隔 5ms 也能锁住；代价是程序运行时把系统时钟精度提到 1ms（退出时还原）
 - 只读取鼠标位置与左键状态，不装全局输入钩子、不注入进程、不修改模拟器、不联网
+- `Ctrl+Alt+F9` 被别的程序占用时，穿透会被强制禁用并给出提示（否则窗口点不到、菜单也打不开，只能杀进程）
 
 ## FAQ
 
@@ -173,6 +193,8 @@ A zero-dependency Windows overlay that reports **in-emulator (guest) pixel coord
 - Left-click copies `x,y`, right-click opens the menu
 - Drag the overlay to move it (the move lasts for this run only and is not written back to `config.json`); at startup it sits in the top-right corner of the monitor under the cursor, or wherever `x`/`y` says
 - Single file, standard library only (`ctypes` + Win32), no pywin32 / AHK / .NET
+- Safe to hand-edit `config.json`: if the JSON is malformed it is copied to `config.json.bad`, the overlay says so in the bottom line, and nothing is written back during that run (your settings are never replaced by defaults)
+- If `Ctrl+Alt+F9` is already taken by another app, click-through is force-disabled and flagged, instead of leaving you with a window you can neither click nor right-click
 
 **Why pin instead of follow?** Reading a coordinate and moving the mouse fight over the same pointer: to copy you must move to the overlay, and on the way the reading turns into whatever edge pixel you crossed. From v1.2 the left button pins the point (a 4 ms `GetAsyncKeyState` poll on a worker thread — no global hook, nothing injected into any process); the live hover value moves to the small bottom line. Set `lock_on_click` to `false` in `config.json` to get the old v1.1 behaviour back.
 
