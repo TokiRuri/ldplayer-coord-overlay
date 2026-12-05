@@ -611,11 +611,11 @@ class Overlay(object):
         user32.InvalidateRect(self.hwnd, None, False)
 
     def do_copy(self):
-        if self.payload[3]:
-            set_clipboard("%d,%d" % self.payload[3])
-            self.flash("已复制到剪贴板")
-        else:
+        if not self.payload[3]:
             self.flash("还没有坐标，先移到画面上")
+            return
+        ok = set_clipboard("%d,%d" % self.payload[3])
+        self.flash("已复制到剪贴板" if ok else "剪贴板被别的程序占着")
 
     def toggle_through(self):
         st = not bool(self.cfg.get("click_through"))
